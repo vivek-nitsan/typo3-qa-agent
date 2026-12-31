@@ -59,6 +59,31 @@ Pass `--keep` to skip cleanup and inspect the created QA page/records.
 
 ---
 
+## Automatic QA Backend Users
+
+`npx qa-agent doctor` and the start of every `npx qa-agent test` run check whether `QA_BE_USER` can log in. If the login fails, the host is allowlisted, and the companion extension CLI is configured, the runner offers to create a dedicated user. To create it non-interactively:
+
+```bash
+npx qa-agent doctor --create-user
+
+# Optional non-admin editor for permission testing
+npx qa-agent doctor --create-user --role editor
+npx qa-agent test "test text element" --role editor
+```
+
+The runner generates a strong random password, sends it to the TYPO3 command through stdin, and saves `QA_BE_USER` / `QA_BE_PASSWORD` to `.env` (permissions 600), preserving other values. The editor uses `QA_EDITOR_USER` / `QA_EDITOR_PASSWORD`. If the current login works, nothing changes. An existing user's password is left unchanged unless you explicitly add `--reset-password`, which works only for users previously created by `qa:user`. If you are upgrading the companion extension and TYPO3 says `qa:user` is not defined, run `vendor/bin/typo3 cache:flush`.
+
+Companion command (refused in `TYPO3_CONTEXT=Production`):
+
+```bash
+TYPO3_CONTEXT=Development vendor/bin/typo3 qa:user --username=qa_bot --role=admin --generate
+TYPO3_CONTEXT=Development vendor/bin/typo3 qa:user --username=qa_editor --role=editor --generate --webmount=1
+```
+
+Use `--password-stdin` instead of `--generate` to supply a password through stdin. `--generate` prints the new password once; store it privately. Existing users are reported and left unchanged. The editor is assigned to the **QA Editors** group, which can edit pages, content elements and discovered record tables. By default its webmounts are the site root pages; use `--webmount` to restrict it to specific pages. The command grants the group access to those pages. Add file mounts to the group manually if the editor needs to use files.
+
+Without a CLI (cloud agents or remote sites), create the user in the TYPO3 backend under **System > Backend Users**, set the matching credentials in `.env` or your cloud secrets, and run `npx qa-agent doctor` again.
+
 ## Add the Portable Skill to Any Project
 
 The canonical Agent Skill lives in `skills/typo3-qa/` (following the open Agent Skills format, with `.cursor/skills/typo3-qa` already linked in this repo). To use it in another TYPO3 repo:

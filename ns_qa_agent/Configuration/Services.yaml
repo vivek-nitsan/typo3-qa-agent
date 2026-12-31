@@ -27,3 +27,10 @@ services:
         command: 'qa:cleanup'
         description: 'Delete only QA records tagged with a specific runId via DataHandler'
         schedulable: false
+
+  Nitsan\QaAgent\Command\UserCommand:
+    tags:
+      - name: console.command
+        command: 'qa:user'
+        description: 'Create a QA backend user (admin or editor) if it does not exist'
+        schedulable: false

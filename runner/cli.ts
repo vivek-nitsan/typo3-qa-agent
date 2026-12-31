@@ -9,6 +9,7 @@ import { runCleanup } from "./qa/cleanup.js";
 import { runDiscover } from "./qa/discover.js";
 import { runPlan } from "./qa/plan.js";
 import { runQaSuite } from "./qa/run.js";
+import { applyEditorCredentials, ensureBackendUser, parseRole } from "./qa/user.js";
 import { writeHtmlReport } from "./report/html.js";
 import { DiscoverySchema, TestPlanSchema } from "./types.js";
 
@@ -36,6 +37,8 @@ program
   .option("--plan <file>", "Use a pre-written TestPlan JSON (e.g. written by Cursor/Grok host agent)")
   .option("--run-id <id>", "Explicit run ID tag")
   .option("--dry-run", "Preview without writing to TYPO3")
+  .option("--role <role>", "Backend role to test with: admin (QA_BE_*) | editor (QA_EDITOR_*)", "admin")
+  .option("--create-user", "If login fails, create the QA backend user non-interactively (approved hosts with CLI only)")
   .option("-o, --out-dir <dir>", "Output directory")
   .action(async (instructionArg: string | undefined, opts) => {
     const wholeTesting = Boolean(opts.all);
@@ -51,6 +54,15 @@ program
       ...(opts.dryRun ? { dryRun: true } : {}),
       ...(opts.outDir ? { outputDir: opts.outDir } : {}),
     });
+
+    const role = parseRole(opts.role);
+    if (role === "editor") applyEditorCredentials(config);
+    if (!config.dryRun) {
+      const ok = await ensureBackendUser(config, { role, create: Boolean(opts.createUser) });
+      if (!ok) {
+        throw new Error("Backend login check failed. Stopping before creating QA data.");
+      }
+    }
 
     const runId = opts.runId ?? generateRunId();
     const outBase = resolve(opts.outDir ?? config.outputDir, `qa-${runId}`);
@@ -183,7 +195,14 @@ program
   .option("--fix", "Install Playwright Chromium and create .env from .env.example if missing")
   .option("--with-code-tools", "Also check/hint PHPStan, PHPUnit, Infection, and PHP coverage driver")
   .option("--with-testing-skill", "Install companion lufox-digital/typo3-testing-skill into .agents/skills/typo3-testing")
-  .action((opts) => {
+  .option("-u, --url <url>", "Target TYPO3 base URL")
+  .option("--cli <cmd>", "TYPO3 CLI command prefix (leave empty for UI-only cloud mode)")
+  .option("--create-user", "If login fails, create the QA backend user non-interactively and save credentials to .env")
+  .option("--role <role>", "Role to check or create: admin | editor", "admin")
+  .option("--username <name>", "Username for the QA user to create (default: qa_bot, or qa_editor for editors)")
+  .option("--reset-password", "With --create-user: reset the password of an existing user previously created by qa:user")
+  .action(async (opts) => {
+    const role = parseRole(opts.role);
     const nodeMajor = Number(process.versions.node.split(".")[0]);
     console.log(`Node.js:          v${process.versions.node} ${nodeMajor >= 20 ? "✓" : "✗ (need >= 20)"}`);
 
@@ -194,7 +213,8 @@ program
       : hasLocalTypo3
         ? "vendor/bin/typo3"
         : "(none — will use backend UI fallback)";
-    console.log(`TYPO3 CLI:        ${detectedCli}`);
+    const configuredCli = opts.cli !== undefined ? String(opts.cli) : (process.env.QA_TYPO3_CLI ?? "");
+    console.log(`TYPO3 CLI:        ${configuredCli || detectedCli}`);
 
     const hasEnv = existsSync(resolve(".env"));
     if (!hasEnv && opts.fix && existsSync(resolve(".env.example"))) {
@@ -230,6 +250,33 @@ program
       console.log(`PHP Coverage:     ${driver ? `${driver} ✓` : "Not found (install php-pcov or xdebug for Infection)"}`);
       console.log("Code tools hint:  composer require --dev phpstan/phpstan saschaegerer/phpstan-typo3 phpunit/phpunit infection/infection");
     }
+
+    const urlConfigured = Boolean(opts.url || process.env.QA_BASE_URL);
+    if (opts.resetPassword && !opts.createUser) {
+      throw new Error("--reset-password requires --create-user.");
+    }
+    if (!urlConfigured) {
+      console.log("Backend login:    Skipped (set QA_BASE_URL in .env or pass --url).");
+      if (opts.createUser) process.exitCode = 1;
+      return;
+    }
+    const config = loadConfig({
+      ...(opts.url ? { baseUrl: opts.url } : {}),
+      ...(opts.cli !== undefined ? { typo3Cli: String(opts.cli) } : {}),
+    });
+    // Use the local TYPO3 CLI only when it exists here and the user did not explicitly disable it.
+    if (!config.typo3Cli && opts.cli === undefined && process.env.QA_TYPO3_CLI === undefined) {
+      if (hasLocalTypo3) {
+        config.typo3Cli = process.env.DDEV_SESSION_ID || !existsSync(resolve(".ddev")) ? "vendor/bin/typo3" : "ddev exec vendor/bin/typo3";
+      }
+    }
+    const ok = await ensureBackendUser(config, {
+      role,
+      create: Boolean(opts.createUser),
+      resetPassword: Boolean(opts.createUser && opts.resetPassword),
+      username: opts.username ? String(opts.username) : undefined,
+    });
+    if (!ok && opts.createUser) process.exitCode = 1;
   });
 
 // ====================================================

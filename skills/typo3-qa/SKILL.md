@@ -11,7 +11,12 @@ You (the host coding agent) are the AI brain — **no external API key is needed
 Run `bash skills/typo3-qa/scripts/setup.sh` (or `npx qa-agent doctor --fix`) if `node_modules` or Playwright Chromium isn't installed yet.
 - Check `.env` for `QA_BASE_URL`, `QA_BE_USER`, `QA_BE_PASSWORD`, and `QA_TYPO3_CLI`.
 - If running in a **cloud agent** (no DDEV, no local TYPO3 CLI), leave `QA_TYPO3_CLI` empty — the runner automatically uses backend UI discovery and UI manifest cleanup.
-- Ask the user for URL/credentials only if `.env` is missing them. Never paste passwords into reports or chat.
+- Ask the user for the URL if `.env` is missing it. Never paste passwords into reports or chat.
+- Run `npx qa-agent doctor` to check the backend login. The start of `npx qa-agent test` also checks it.
+- If the login fails and the TYPO3 companion CLI is available on an approved, non-production host, **tell the user** that you are creating a QA backend user, then run `npx qa-agent doctor --create-user`. It generates a random password, passes it through stdin, and saves it to `.env`. Do not read out or print the saved credentials.
+- For editor permission testing, use `npx qa-agent doctor --create-user --role editor` (saves `QA_EDITOR_USER` and `QA_EDITOR_PASSWORD`), then `npx qa-agent test "test text element" --role editor`.
+- Do not use `--reset-password` unless the user explicitly agrees to reset an existing QA user's password.
+- Without a CLI (cloud or remote), ask the user to create the backend user under **System > Backend Users** and store the credentials in `.env` or cloud secrets, then rerun `npx qa-agent doctor`.
 
 ## Step 2: Choose Mode from User's Request
 1. **Whole Testing** (*"do whole testing"*, *"test everything"*):

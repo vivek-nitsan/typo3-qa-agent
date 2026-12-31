@@ -328,6 +328,19 @@ final class DiscoverCommand extends Command
         return $tables;
     }
 
+    /** @return string[] */
+    public function getTestableRecordTableNames(): array
+    {
+        $names = [];
+        foreach ($GLOBALS['TCA'] ?? [] as $tableName => $tca) {
+            if (is_string($tableName) && is_array($tca) && $this->isTestableRecordTable($tableName, $tca)) {
+                $names[] = $tableName;
+            }
+        }
+        sort($names);
+        return $names;
+    }
+
     /**
      * @param array<string, mixed> $tca
      */
