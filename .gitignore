@@ -1,0 +1,12 @@
+node_modules/
+.env
+.env.*
+!.env.example
+qa-reports/
+qa-artifacts/
+playwright-report/
+test-results/
+vendor/
+NOTES-dev.md
+*.log
+.DS_Store

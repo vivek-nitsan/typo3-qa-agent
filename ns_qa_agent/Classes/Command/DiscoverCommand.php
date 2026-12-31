@@ -1,0 +1,536 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Nitsan\QaAgent\Command;
+
+use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Input\InputOption;
+use Symfony\Component\Console\Output\OutputInterface;
+use TYPO3\CMS\Backend\Module\ModuleRegistry;
+use TYPO3\CMS\Core\Core\Environment;
+use TYPO3\CMS\Core\Database\ConnectionPool;
+use TYPO3\CMS\Core\Information\Typo3Version;
+use TYPO3\CMS\Core\Localization\LanguageServiceFactory;
+use TYPO3\CMS\Core\Package\PackageManager;
+use TYPO3\CMS\Core\Site\SiteFinder;
+use TYPO3\CMS\Core\Utility\GeneralUtility;
+
+final class DiscoverCommand extends Command
+{
+    private const CORE_CTYPES = [
+        'header', 'text', 'textpic', 'textmedia', 'image', 'bullets',
+        'table', 'uploads', 'menu_abstract', 'menu_categorized_content',
+        'menu_categorized_pages', 'menu_pages', 'menu_recently_updated',
+        'menu_related_pages', 'menu_section', 'menu_section_pages',
+        'menu_sitemap', 'menu_sitemap_pages', 'menu_subpages',
+        'shortcut', 'list', 'div', 'html',
+    ];
+
+    public function __construct(
+        private readonly ?ModuleRegistry $moduleRegistry = null,
+    ) {
+        parent::__construct();
+    }
+
+    protected function configure(): void
+    {
+        $this
+            ->setDescription('Discover TYPO3 version, sites, CTypes, plugins, FlexForms, extensions, modules, and optional BE user permissions')
+            ->addOption('json', null, InputOption::VALUE_NONE, 'Output result as JSON (default)')
+            ->addOption('user', 'u', InputOption::VALUE_OPTIONAL, 'Backend username to inspect permissions for');
+    }
+
+    protected function execute(InputInterface $input, OutputInterface $output): int
+    {
+        $version = GeneralUtility::makeInstance(Typo3Version::class);
+        $langService = null;
+        try {
+            $langFactory = GeneralUtility::makeInstance(LanguageServiceFactory::class);
+            $langService = $langFactory->create('default');
+        } catch (\Throwable) {
+            // Fall back to raw labels
+        }
+
+        $translate = static function (?string $label) use ($langService): string {
+            if ($label === null || $label === '') {
+                return '';
+            }
+            if ($langService !== null && str_starts_with($label, 'LLL:')) {
+                try {
+                    $translated = $langService->sL($label);
+                    if ($translated !== '') {
+                        return $translated;
+                    }
+                } catch (\Throwable) {
+                    // ignore
+                }
+            }
+            return $label;
+        };
+
+        $data = [
+            'schemaVersion' => '1.0',
+            'discoveredAt' => gmdate('c'),
+            'typo3Version' => $version->getVersion(),
+            'majorVersion' => $version->getMajorVersion(),
+            'phpVersion' => PHP_VERSION,
+            'applicationContext' => (string)Environment::getContext(),
+            'isProduction' => Environment::getContext()->isProduction(),
+            'sites' => $this->discoverSites(),
+            'contentElements' => $this->discoverContentElements($translate),
+            'plugins' => $this->discoverPlugins($translate),
+            'extensions' => $this->discoverExtensions(),
+            'modules' => $this->discoverModules($translate),
+            'userPermissions' => null,
+        ];
+
+        $username = $input->getOption('user');
+        if (is_string($username) && $username !== '') {
+            $data['userPermissions'] = $this->discoverUserPermissions($username);
+        }
+
+        $output->writeln((string)json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+        return Command::SUCCESS;
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    private function discoverSites(): array
+    {
+        $result = [];
+        try {
+            $siteFinder = GeneralUtility::makeInstance(SiteFinder::class);
+            foreach ($siteFinder->getAllSites() as $site) {
+                $languages = [];
+                foreach ($site->getAllLanguages() as $lang) {
+                    $languages[] = [
+                        'languageId' => $lang->getLanguageId(),
+                        'title' => $lang->getTitle(),
+                        'base' => (string)$lang->getBase(),
+                        'locale' => (string)$lang->getLocale(),
+                        'enabled' => $lang->enabled(),
+                    ];
+                }
+                $result[] = [
+                    'identifier' => $site->getIdentifier(),
+                    'base' => (string)$site->getBase(),
+                    'rootPageId' => $site->getRootPageId(),
+                    'languages' => $languages,
+                ];
+            }
+        } catch (\Throwable $e) {
+            $result[] = ['error' => $e->getMessage()];
+        }
+        return $result;
+    }
+
+    /**
+     * @param callable(?string): string $translate
+     * @return array<int, array<string, mixed>>
+     */
+    private function discoverContentElements(callable $translate): array
+    {
+        $tca = $GLOBALS['TCA']['tt_content'] ?? [];
+        $columns = $tca['columns'] ?? [];
+        $types = $tca['types'] ?? [];
+        $palettes = $tca['palettes'] ?? [];
+        $ctypeItems = $columns['CType']['config']['items'] ?? [];
+
+        $elements = [];
+        foreach ($ctypeItems as $item) {
+            $value = (string)($item['value'] ?? $item[1] ?? '');
+            $label = $translate((string)($item['label'] ?? $item[0] ?? $value));
+            if ($value === '' || $value === '--div--') {
+                continue;
+            }
+            $group = (string)($item['group'] ?? 'default');
+            $description = $translate((string)($item['description'] ?? ''));
+
+            $typeConfig = $types[$value] ?? $types['1'] ?? [];
+            $showitem = (string)($typeConfig['showitem'] ?? '');
+            $overrides = is_array($typeConfig['columnsOverrides'] ?? null) ? $typeConfig['columnsOverrides'] : [];
+
+            $fieldNames = $this->parseShowitemFields($showitem, $palettes);
+            $fields = [];
+            foreach ($fieldNames as $fieldName) {
+                if (!isset($columns[$fieldName])) {
+                    continue;
+                }
+                $col = $columns[$fieldName];
+                if (isset($overrides[$fieldName]) && is_array($overrides[$fieldName])) {
+                    $col = array_replace_recursive($col, $overrides[$fieldName]);
+                }
+                $fields[] = $this->summarizeField($fieldName, $col, $translate);
+            }
+
+            $elements[] = [
+                'ctype' => $value,
+                'label' => $label,
+                'group' => $group,
+                'description' => $description,
+                'isCustom' => !in_array($value, self::CORE_CTYPES, true),
+                'hasFlexForm' => $this->resolveFlexFormDsForCType($value, $tca) !== null,
+                'fields' => $fields,
+            ];
+        }
+
+        return $elements;
+    }
+
+    /**
+     * @param callable(?string): string $translate
+     * @return array<int, array<string, mixed>>
+     */
+    private function discoverPlugins(callable $translate): array
+    {
+        $tca = $GLOBALS['TCA']['tt_content'] ?? [];
+        $columns = $tca['columns'] ?? [];
+        $flexDs = $columns['pi_flexform']['config']['ds'] ?? [];
+        $plugins = [];
+        $seen = [];
+
+        // 1. Legacy list_type plugins (TYPO3 12 & 13)
+        $listItems = $columns['list_type']['config']['items'] ?? [];
+        foreach ($listItems as $item) {
+            $value = (string)($item['value'] ?? $item[1] ?? '');
+            if ($value === '' || $value === '--div--') {
+                continue;
+            }
+            $label = $translate((string)($item['label'] ?? $item[0] ?? $value));
+            $dsPointer = $flexDs[$value . ',list'] ?? $flexDs[$value] ?? null;
+            $seen['list:' . $value] = true;
+            $plugins[] = [
+                'registrationType' => 'list_type',
+                'identifier' => $value,
+                'ctype' => 'list',
+                'listType' => $value,
+                'label' => $label,
+                'flexFormFields' => $this->parseFlexFormDs($dsPointer, $translate),
+            ];
+        }
+
+        // 2. CType-based plugins (TYPO3 13 & 14)
+        $ctypeItems = $columns['CType']['config']['items'] ?? [];
+        foreach ($ctypeItems as $item) {
+            $value = (string)($item['value'] ?? $item[1] ?? '');
+            if ($value === '' || $value === '--div--' || in_array($value, self::CORE_CTYPES, true)) {
+                continue;
+            }
+            $group = (string)($item['group'] ?? '');
+            $dsPointer = $this->resolveFlexFormDsForCType($value, $tca);
+            $isPlugin = $group === 'plugins' || $dsPointer !== null || str_contains($value, '_pi') || str_starts_with($value, 'news_');
+            if (!$isPlugin) {
+                continue;
+            }
+            if (isset($seen['ctype:' . $value])) {
+                continue;
+            }
+            $seen['ctype:' . $value] = true;
+            $label = $translate((string)($item['label'] ?? $item[0] ?? $value));
+            $plugins[] = [
+                'registrationType' => 'ctype',
+                'identifier' => $value,
+                'ctype' => $value,
+                'listType' => null,
+                'label' => $label,
+                'flexFormFields' => $this->parseFlexFormDs($dsPointer, $translate),
+            ];
+        }
+
+        return $plugins;
+    }
+
+    /**
+     * Resolves FlexForm data structure pointer for a CType across TYPO3 12, 13, and 14.
+     * In TYPO3 14, FlexForm ds moved to types[$ctype]['columnsOverrides']['pi_flexform']['config']['ds'].
+     *
+     * @param array<string, mixed> $tca
+     */
+    private function resolveFlexFormDsForCType(string $ctype, array $tca): ?string
+    {
+        // TYPO3 14 style: types[$ctype]['columnsOverrides']['pi_flexform']['config']['ds']
+        $overrideDs = $tca['types'][$ctype]['columnsOverrides']['pi_flexform']['config']['ds'] ?? null;
+        if (is_string($overrideDs) && $overrideDs !== '') {
+            return $overrideDs;
+        }
+        if (is_array($overrideDs)) {
+            $first = $overrideDs['default'] ?? reset($overrideDs);
+            if (is_string($first) && $first !== '') {
+                return $first;
+            }
+        }
+
+        // TYPO3 12 / 13 style: columns['pi_flexform']['config']['ds']['*,' . $ctype]
+        $globalDs = $tca['columns']['pi_flexform']['config']['ds'] ?? [];
+        if (is_array($globalDs)) {
+            $candidate = $globalDs['*,' . $ctype] ?? $globalDs[$ctype] ?? null;
+            if (is_string($candidate) && $candidate !== '') {
+                return $candidate;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param array<string, mixed> $palettes
+     * @return array<int, string>
+     */
+    private function parseShowitemFields(string $showitem, array $palettes): array
+    {
+        $fields = [];
+        $seen = [];
+        $parts = array_map('trim', explode(',', $showitem));
+        foreach ($parts as $part) {
+            if ($part === '') {
+                continue;
+            }
+            $segments = array_map('trim', explode(';', $part));
+            $fieldName = $segments[0] ?? '';
+            if ($fieldName === '' || $fieldName === '--div--' || $fieldName === '--linebreak--') {
+                continue;
+            }
+            if ($fieldName === '--palette--') {
+                $paletteName = $segments[2] ?? '';
+                if ($paletteName !== '' && isset($palettes[$paletteName]['showitem'])) {
+                    $paletteFields = $this->parseShowitemFields((string)$palettes[$paletteName]['showitem'], []);
+                    foreach ($paletteFields as $pf) {
+                        if (!isset($seen[$pf])) {
+                            $seen[$pf] = true;
+                            $fields[] = $pf;
+                        }
+                    }
+                }
+                continue;
+            }
+            if (!isset($seen[$fieldName])) {
+                $seen[$fieldName] = true;
+                $fields[] = $fieldName;
+            }
+        }
+        return $fields;
+    }
+
+    /**
+     * @param array<string, mixed> $col
+     * @param callable(?string): string $translate
+     * @return array<string, mixed>
+     */
+    private function summarizeField(string $name, array $col, callable $translate): array
+    {
+        $config = is_array($col['config'] ?? null) ? $col['config'] : [];
+        $evalStr = (string)($config['eval'] ?? '');
+        $evalList = array_values(array_filter(array_map('trim', explode(',', $evalStr))));
+        $required = (bool)($config['required'] ?? false) || in_array('required', $evalList, true);
+
+        $items = [];
+        if (isset($config['items']) && is_array($config['items'])) {
+            foreach ($config['items'] as $it) {
+                if (!is_array($it)) {
+                    continue;
+                }
+                $val = (string)($it['value'] ?? $it[1] ?? '');
+                if ($val === '--div--') {
+                    continue;
+                }
+                $items[] = [
+                    'value' => $val,
+                    'label' => $translate((string)($it['label'] ?? $it[0] ?? $val)),
+                ];
+            }
+        }
+
+        return [
+            'name' => $name,
+            'label' => $translate((string)($col['label'] ?? $name)),
+            'type' => (string)($config['type'] ?? 'passthrough'),
+            'renderType' => isset($config['renderType']) ? (string)$config['renderType'] : null,
+            'required' => $required,
+            'eval' => $evalList,
+            'min' => $config['min'] ?? $config['range']['lower'] ?? null,
+            'max' => $config['max'] ?? $config['range']['upper'] ?? null,
+            'minitems' => $config['minitems'] ?? null,
+            'maxitems' => $config['maxitems'] ?? null,
+            'default' => $config['default'] ?? null,
+            'enableRichtext' => (bool)($config['enableRichtext'] ?? false),
+            'items' => $items,
+        ];
+    }
+
+    /**
+     * @param callable(?string): string $translate
+     * @return array<int, array<string, mixed>>
+     */
+    private function parseFlexFormDs(mixed $dsPointer, callable $translate): array
+    {
+        if (!is_string($dsPointer) || $dsPointer === '') {
+            return [];
+        }
+
+        $xmlContent = $dsPointer;
+        if (str_starts_with($dsPointer, 'FILE:')) {
+            $filePath = GeneralUtility::getFileAbsFileName(substr($dsPointer, 5));
+            if ($filePath === '' || !is_file($filePath)) {
+                return [];
+            }
+            $read = file_get_contents($filePath);
+            if ($read === false) {
+                return [];
+            }
+            $xmlContent = $read;
+        }
+
+        $parsed = GeneralUtility::xml2array($xmlContent);
+        if (!is_array($parsed)) {
+            return [];
+        }
+
+        $sheets = [];
+        if (isset($parsed['sheets']) && is_array($parsed['sheets'])) {
+            $sheets = $parsed['sheets'];
+        } elseif (isset($parsed['ROOT'])) {
+            $sheets = ['sDEF' => $parsed];
+        }
+
+        $fields = [];
+        foreach ($sheets as $sheetName => $sheetDef) {
+            if (is_string($sheetDef) && str_starts_with($sheetDef, 'FILE:')) {
+                $sheetPath = GeneralUtility::getFileAbsFileName(substr($sheetDef, 5));
+                if ($sheetPath !== '' && is_file($sheetPath)) {
+                    $sheetDef = GeneralUtility::xml2array((string)file_get_contents($sheetPath));
+                }
+            }
+            if (!is_array($sheetDef)) {
+                continue;
+            }
+            $elements = $sheetDef['ROOT']['el'] ?? [];
+            if (!is_array($elements)) {
+                continue;
+            }
+            foreach ($elements as $elName => $elDef) {
+                if (!is_array($elDef)) {
+                    continue;
+                }
+                $inner = is_array($elDef['TCEforms'] ?? null) ? $elDef['TCEforms'] : $elDef;
+                if (!isset($inner['config']) || !is_array($inner['config'])) {
+                    continue;
+                }
+                $summary = $this->summarizeField((string)$elName, $inner, $translate);
+                $summary['sheet'] = (string)$sheetName;
+                $fields[] = $summary;
+            }
+        }
+
+        return $fields;
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    private function discoverExtensions(): array
+    {
+        $result = [];
+        try {
+            $packageManager = GeneralUtility::makeInstance(PackageManager::class);
+            foreach ($packageManager->getActivePackages() as $package) {
+                $key = $package->getPackageKey();
+                $meta = $package->getPackageMetaData();
+                $composerManifest = $package->getValueFromComposerManifest();
+                $composerName = is_object($composerManifest) && isset($composerManifest->name)
+                    ? (string)$composerManifest->name
+                    : $key;
+                $result[] = [
+                    'key' => $key,
+                    'composerName' => $composerName,
+                    'title' => $meta->getTitle(),
+                    'version' => $meta->getVersion(),
+                    'isCore' => $meta->getPackageType() === 'typo3-cms-framework' || str_starts_with($composerName, 'typo3/cms-'),
+                ];
+            }
+        } catch (\Throwable $e) {
+            $result[] = ['error' => $e->getMessage()];
+        }
+        return $result;
+    }
+
+    /**
+     * @param callable(?string): string $translate
+     * @return array<int, array<string, mixed>>
+     */
+    private function discoverModules(callable $translate): array
+    {
+        $result = [];
+        try {
+            if ($this->moduleRegistry !== null) {
+                foreach ($this->moduleRegistry->getModules() as $module) {
+                    $result[] = [
+                        'identifier' => $module->getIdentifier(),
+                        'parent' => $module->getParentIdentifier(),
+                        'title' => $translate($module->getTitle()),
+                        'path' => $module->getPath(),
+                        'standalone' => $module->isStandalone(),
+                    ];
+                }
+            }
+        } catch (\Throwable $e) {
+            $result[] = ['error' => $e->getMessage()];
+        }
+        return $result;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function discoverUserPermissions(string $username): array
+    {
+        try {
+            $conn = GeneralUtility::makeInstance(ConnectionPool::class)->getConnectionForTable('be_users');
+            $user = $conn->select(['*'], 'be_users', ['username' => $username, 'deleted' => 0])->fetchAssociative();
+            if ($user === false) {
+                return ['found' => false, 'username' => $username];
+            }
+
+            $isAdmin = ((int)($user['admin'] ?? 0)) === 1;
+            $groupIds = array_values(array_filter(array_map('intval', explode(',', (string)($user['usergroup'] ?? '')))));
+            $allowedModules = array_values(array_filter(explode(',', (string)($user['userMods'] ?? ''))));
+            $tablesModify = [];
+            $tablesSelect = [];
+            $explicitAllowDeny = [];
+            $dbMountpoints = array_values(array_filter(array_map('intval', explode(',', (string)($user['db_mountpoints'] ?? '')))));
+
+            if ($groupIds !== []) {
+                $groupConn = GeneralUtility::makeInstance(ConnectionPool::class)->getConnectionForTable('be_groups');
+                foreach ($groupIds as $gid) {
+                    $grp = $groupConn->select(['*'], 'be_groups', ['uid' => $gid, 'deleted' => 0])->fetchAssociative();
+                    if ($grp === false) {
+                        continue;
+                    }
+                    $allowedModules = array_merge($allowedModules, array_filter(explode(',', (string)($grp['groupMods'] ?? ''))));
+                    $tablesModify = array_merge($tablesModify, array_filter(explode(',', (string)($grp['tables_modify'] ?? ''))));
+                    $tablesSelect = array_merge($tablesSelect, array_filter(explode(',', (string)($grp['tables_select'] ?? ''))));
+                    $explicitAllowDeny = array_merge($explicitAllowDeny, array_filter(explode(',', (string)($grp['explicit_allowdeny'] ?? ''))));
+                    $dbMountpoints = array_merge($dbMountpoints, array_filter(array_map('intval', explode(',', (string)($grp['db_mountpoints'] ?? '')))));
+                }
+            }
+
+            return [
+                'found' => true,
+                'uid' => (int)$user['uid'],
+                'username' => (string)$user['username'],
+                'isAdmin' => $isAdmin,
+                'disabled' => ((int)($user['disable'] ?? 0)) === 1,
+                'groupIds' => $groupIds,
+                'allowedModules' => array_values(array_unique($allowedModules)),
+                'tablesModify' => array_values(array_unique($tablesModify)),
+                'tablesSelect' => array_values(array_unique($tablesSelect)),
+                'explicitAllowDeny' => array_values(array_unique($explicitAllowDeny)),
+                'dbMountpoints' => array_values(array_unique($dbMountpoints)),
+            ];
+        } catch (\Throwable $e) {
+            return ['found' => false, 'username' => $username, 'error' => $e->getMessage()];
+        }
+    }
+}
