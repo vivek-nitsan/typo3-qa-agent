@@ -17,6 +17,7 @@ import { writeHtmlReport } from "./report/html.js";
 import { Discovery, parseTestPlan } from "./types.js";
 
 const program = new Command();
+program.option("--env-file <file>", "Read settings from this env file instead of ./.env (or set QA_ENV_FILE)");
 
 program
   .name("qa-agent")

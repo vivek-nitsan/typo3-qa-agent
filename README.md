@@ -7,7 +7,27 @@ It creates content elements, plugins and records, checks the frontend, opens bac
 It can also compare two TYPO3 versions, for example before and after an upgrade.
 All test data is tagged and removed at the end.
 
-## Quick start (local DDEV)
+## Quick start
+
+Add the skill, then ask your agent. For example: "test the header element" or "do whole testing".
+
+The repository is private, so git needs access to it.
+
+```bash
+npx skills add https://github.com/vivek-nitsan/typo3-qa-agent --skill typo3-qa
+```
+
+Or copy `skills/typo3-qa` into the TYPO3 project:
+
+- Cursor: `.cursor/skills/typo3-qa`
+- Shared agent skills: `.agents/skills/typo3-qa`
+- Grok Build: `.grok/skills/typo3-qa` or `.claude/skills/typo3-qa`
+
+The agent runs `scripts/qa.sh` from inside the TYPO3 project. On first use it installs the runner into `~/.typo3-qa-agent`, detects the project, site URL and TYPO3 CLI, and stores settings in `<project>/.qa-agent/.env`. It asks once before installing the companion extension into the project.
+
+Any agent that can read `SKILL.md` and run shell commands can use it.
+
+### Manual setup (optional)
 
 1. Install and check your environment:
    ```bash
@@ -28,6 +48,7 @@ All test data is tagged and removed at the end.
    QA_PROJECT_DIR=/path/to/typo3-project
    ```
    `QA_PROJECT_DIR` is the TYPO3 project folder. Set it when qa-agent is not inside that folder.
+   To keep settings per project, pass `--env-file <project>/.qa-agent/.env` or set `QA_ENV_FILE`.
 
 4. Create the QA backend user:
    ```bash
@@ -53,8 +74,7 @@ All test data is tagged and removed at the end.
 
 ## Use in Cursor / Grok / cloud
 
-- Copy `skills/typo3-qa/` into your project (`.cursor/skills/`, `.claude/skills/` or `.agents/skills/`).
-- Then ask your agent, for example: "do whole testing" or "compare v13 and v14".
+- Add the skill, then ask your agent, for example: "do whole testing" or "compare v13 and v14".
 - In cloud agents without DDEV, leave `QA_TYPO3_CLI` empty. The agent then uses the backend UI.
 - No API key is needed.
 

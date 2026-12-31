@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { chromium } from "playwright";
 import { getAdapterForVersion } from "../adapters/index.js";
-import { assertWriteAllowed, isHostAllowed, QaConfig, redactSecrets, typo3CliCwd } from "../config.js";
+import { assertWriteAllowed, isHostAllowed, QaConfig, redactSecrets, selectedEnvFile, typo3CliCwd } from "../config.js";
 
 export type QaRole = "admin" | "editor";
 
@@ -273,7 +273,7 @@ export async function ensureBackendUser(config: QaConfig, options: EnsureUserOpt
     return false;
   }
 
-  const envPath = resolve(options.envPath ?? ".env");
+  const envPath = resolve(options.envPath ?? selectedEnvFile() ?? ".env");
   writeEnvCredentials(envPath, { [keys.user]: username, [keys.password]: password });
   process.env[keys.user] = username;
   process.env[keys.password] = password;

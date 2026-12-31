@@ -2,7 +2,25 @@ import dotenv from "dotenv";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
-dotenv.config();
+/** Path of the env file selected with --env-file or QA_ENV_FILE, if any. */
+export function selectedEnvFile(): string | undefined {
+  const argv = process.argv;
+  for (let i = 2; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--env-file" && argv[i + 1]) return resolve(argv[i + 1]);
+    if (arg.startsWith("--env-file=")) return resolve(arg.slice("--env-file=".length));
+  }
+  const fromEnv = (process.env.QA_ENV_FILE ?? "").trim();
+  return fromEnv ? resolve(fromEnv) : undefined;
+}
+
+const envFile = selectedEnvFile();
+if (envFile) {
+  // Per-project settings. Do not also load a shared .env from the current directory.
+  dotenv.config({ path: envFile });
+} else {
+  dotenv.config();
+}
 
 export type AiProviderMode = "rules" | "auto" | "grok" | "cursor";
 
