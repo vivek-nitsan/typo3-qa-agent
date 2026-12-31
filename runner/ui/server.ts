@@ -114,6 +114,15 @@ export async function startUiServer(options: UiServerOptions) {
         if (body.active) setActiveProject(entry.path);
         return json(res, 200, describeProjects());
       }
+      if (p === "/api/projects/detect" && req.method === "POST") {
+        const body = await readBody(req);
+        const raw = String(body.path ?? "").trim();
+        const dir = raw.startsWith("~/") ? join((await import("node:os")).homedir(), raw.slice(2)) : resolve(raw);
+        if (!raw || !existsSync(dir)) return json(res, 200, { found: false, message: "Folder does not exist." });
+        const info = inspectProject(dir);
+        if (!info) return json(res, 200, { found: false, message: "No TYPO3 project found in this folder (Composer or classic)." });
+        return json(res, 200, { found: true, path: dir, installType: info.installType, typo3Version: info.typo3Version, url: info.url ?? "", cli: info.typo3Cli });
+      }
       if (p === "/api/projects/remove" && req.method === "POST") {
         const body = await readBody(req);
         removeProject(String(body.path ?? ""));

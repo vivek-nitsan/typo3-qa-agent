@@ -9,7 +9,11 @@
   @media (prefers-color-scheme: dark) { :root { --bg:#111418; --card:#1a1e24; --line:#2b313a; --text:#e6e8ec; --muted:#9aa3b2; --accent:#60a5fa; --soft:#1f2937; } }
   * { box-sizing:border-box; }
   body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
-  header { display:flex; align-items:center; gap:16px; padding:12px 20px; background:var(--card); border-bottom:1px solid var(--line); position:sticky; top:0; z-index:2; }
+  header { display:flex; flex-wrap:wrap; align-items:center; gap:12px 16px; padding:14px 20px; background-color:#fff; border-bottom:1px solid var(--line); box-shadow:0 2px 6px rgba(0,0,0,.08); position:fixed; top:0; left:0; right:0; z-index:1000; }
+  @media (prefers-color-scheme: dark) { header { background-color:#1a1e24; } }
+  body { padding-top:var(--header-h, 64px); }
+  html { scroll-padding-top:var(--header-h, 64px); }
+  main { position:relative; z-index:0; isolation:isolate; }
   header h1 { font-size:16px; margin:0; }
   nav { display:flex; gap:4px; }
   nav button { border:0; background:transparent; color:var(--muted); padding:6px 12px; border-radius:8px; cursor:pointer; font:inherit; }
@@ -78,7 +82,12 @@
     <div class="card">
       <h2>Projects</h2>
       <table id="projectTable"><thead><tr><th>Project</th><th>Install</th><th>TYPO3</th><th>Site URL</th><th>CLI</th><th>Mode</th><th></th></tr></thead><tbody></tbody></table>
-      <div class="actions"><input type="text" id="newProject" placeholder="/path/to/typo3-project" style="max-width:420px"><button id="addProject">Add project</button></div>
+      <div id="addProjectForm" style="margin-top:16px">
+        <h2>Add project</h2>
+        <label for="newProject">TYPO3 project folder</label>
+        <div class="actions" style="margin-top:0"><input type="text" id="newProject" placeholder="/path/to/typo3-project" style="max-width:420px"><button class="primary" id="addProject">Add project</button></div>
+        <div class="muted" id="projectDetect" style="margin-top:8px">Composer or classic install, TYPO3 version, site URL and CLI are detected automatically.</div>
+      </div>
       <div class="errors" id="projectError"></div>
     </div>
   </div>
@@ -275,11 +284,34 @@ async function loadProjects() {
 }
 $("addProject").onclick = async () => {
   $("projectError").textContent = "";
-  const r = await api("/api/projects", { path: $("newProject").value.trim(), active: true }, "");
+  const path = $("newProject").value.trim();
+  if (!path) { $("projectError").textContent = "Enter the project folder."; return; }
+  const d = await api("/api/projects/detect", { path }, "");
+  if (!d.data.found) { $("projectError").textContent = d.data.message || (d.data.errors || []).join(" "); return; }
+  const r = await api("/api/projects", { path: d.data.path, active: true }, "");
   if (r.status !== 200) { $("projectError").textContent = (r.data.errors || []).join(" "); return; }
   $("newProject").value = "";
+  $("projectDetect").textContent = "";
   loadProjects();
 };
+let detectTimer = null;
+$("newProject").addEventListener("input", () => {
+  clearTimeout(detectTimer);
+  detectTimer = setTimeout(async () => {
+    const path = $("newProject").value.trim();
+    if (!path) { $("projectDetect").textContent = ""; return; }
+    const d = await api("/api/projects/detect", { path }, "");
+    if ($("newProject").value.trim() !== path) return;
+    const x = d.data;
+    $("projectDetect").textContent = x.found
+      ? "Detected: " + (x.installType === "classic" ? "Classic (non-Composer)" : "Composer") + " · TYPO3 " + x.typo3Version + (x.url ? " · " + x.url : "") + (x.cli ? " · " + x.cli : "")
+      : (x.message || "Could not detect the project.");
+  }, 300);
+});
+$("newProject").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("addProject").click(); } });
+const syncHeader = () => document.documentElement.style.setProperty("--header-h", document.querySelector("header").offsetHeight + "px");
+syncHeader();
+new ResizeObserver(syncHeader).observe(document.querySelector("header"));
 
 // ---------- Settings ----------
 function mode() { return (document.querySelector("input[name=mode]:checked") || {}).value || "local"; }
@@ -536,7 +568,8 @@ $("refreshDiscovery").onclick = () => loadDiscovery(true);
 
 (async () => {
   await loadProjects();
-  const v = (location.hash || "#projects").slice(1);
+  let v = (location.hash || "#projects").slice(1);
+  if (!projects.projects.length) v = "projects";
   show(["projects", "settings", "run", "reports", "discovery"].includes(v) ? v : "projects");
 })();
 </script>

@@ -113,7 +113,9 @@ program
     console.log(`[2/4 plan]     ${plan.testCases.length} test case(s) via ${plan.aiProvider}${plan.aiModel ? ` (${plan.aiModel})` : ""}`);
     const coverage = computeCoverage(discovery, plan, coverageLimit(opts.maxCases ? Number(opts.maxCases) : undefined, wholeTesting));
     writeFileSync(resolve(outBase, "coverage.json"), JSON.stringify(coverage, null, 2), "utf8");
-    console.log(`[2/4 plan]     Coverage: ${coverage.groups.map((g) => g.group + " " + g.tested + "/" + g.possible).join(", ")}`);
+    const covered = (plan.instruction || instruction).toLowerCase();
+    const groupRun = wholeTesting || plan.wholeTesting || /\b(all|every|everything|content elements|plugins|records|record tables|modules)\b/.test(covered);
+    if (groupRun || coverage.limited) console.log(`[2/4 plan]     Coverage: ${coverage.groups.map((g) => g.group + " " + g.tested + "/" + g.possible).join(", ")}`);
     if (coverage.limited) console.warn(`[2/4 plan]     WARNING: ${coverage.message}`);
 
     // 3. Run
@@ -569,7 +571,7 @@ program
   .option("--port <n>", "Port (default 4322, or a free port)")
   .option("--no-open", "Do not open the browser, only print the dashboard URL")
   .action(async (opts) => {
-    const dir = opts.project ? resolve(opts.project) : (findProjectDir(process.cwd()) ?? process.cwd());
+    const dir = opts.project ? resolve(opts.project) : findProjectDir(process.cwd());
     await startUiServer({ projectDir: dir, port: opts.port ? Number(opts.port) : undefined, open: opts.open !== false });
     await new Promise(() => undefined);
   });

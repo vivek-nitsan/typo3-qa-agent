@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.1
+
+- Start the dashboard as a standalone app with `npm start`; first run opens Projects with automatic project detection. Fixed language setup for the new-content wizard, hidden coverage output for single-item tests, and fixed the dashboard header overlapping content.
+
 ## 2.1.0
 
 - Local QA dashboard: `qa-agent ui` / `qa.sh ui`. Projects, settings, run with checklist, live progress, reports, discovery.
