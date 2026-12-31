@@ -437,6 +437,14 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
         }
       } catch (err) {
         await adapter.dismissUnsavedModalIfPresent(bePage).catch(() => {});
+        // Leave any half-filled form so the next test case starts from a clean module view.
+        try {
+          const fr = bePage.frames().find((f) => f !== bePage.mainFrame());
+          if (fr) await adapter.closeForm(fr);
+          await adapter.dismissUnsavedModalIfPresent(bePage).catch(() => {});
+        } catch {
+          // best effort
+        }
         status = "failed";
         const msg = err instanceof Error ? err.message : String(err);
         details = `Error: ${msg}`;

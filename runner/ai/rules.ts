@@ -82,6 +82,8 @@ function buildRecordFields(table: RecordTableDef, suffix: string): Record<string
   const fields: Record<string, string | number | boolean> = {};
   const labelField = table.ctrl.label || "title";
   const skip = new Set(["pid", "uid", "hidden", "deleted", "sys_language_uid", "l10n_parent", "starttime", "endtime", "fe_group", "slug", "path_segment", "datetime"]);
+  // Never change the record type field: it opens a "Refresh required" modal and changes the available fields.
+  if (table.ctrl.type) skip.add(table.ctrl.type);
 
   // Always fill label field first
   const labelDef = table.fields.find((f) => f.name === labelField);

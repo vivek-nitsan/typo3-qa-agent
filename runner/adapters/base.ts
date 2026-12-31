@@ -83,13 +83,28 @@ export class BaseTypo3Adapter implements Typo3Adapter {
   }
 
   async dismissUnsavedModalIfPresent(page: Page): Promise<void> {
-    const btn = page
-      .locator(
-        'typo3-backend-modal button:has-text("discard"), typo3-backend-modal button:has-text("Discard"), typo3-backend-modal button:has-text("Keep editing"), typo3-backend-modal button[name="no"], .modal.show button:has-text("Discard"), .modal.show button:has-text("Keep editing")',
-      )
-      .first();
-    if (await btn.count()) {
-      await btn.click().catch(() => {});
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const modal = page.locator("typo3-backend-modal .modal.show, .modal.show").first();
+      if ((await modal.count()) === 0 || !(await modal.isVisible().catch(() => false))) return;
+      // Prefer non-destructive choices: keep editing / discard changes / close. Never "Save and refresh".
+      const candidates = [
+        'button[name="cancel"]',
+        'button:has-text("Keep editing")',
+        'button[name="no"]',
+        'button:has-text("Discard")',
+        'button:has-text("No, discard")',
+        "button.t3js-modal-close",
+      ];
+      let clicked = false;
+      for (const sel of candidates) {
+        const btn = modal.locator(sel).first();
+        if ((await btn.count()) > 0 && (await btn.isVisible().catch(() => false))) {
+          await btn.click({ timeout: 3000 }).catch(() => {});
+          clicked = true;
+          break;
+        }
+      }
+      if (!clicked) await page.keyboard.press("Escape").catch(() => {});
       await page.waitForTimeout(400);
     }
   }
@@ -154,14 +169,39 @@ export class BaseTypo3Adapter implements Typo3Adapter {
     await listFrame.waitForLoadState("networkidle").catch(() => {});
     await page.waitForTimeout(500);
 
-    // Find the signed edit[table][pid]=new link on the New Record page
-    const link = listFrame
-      .locator(`a[href*="edit%5B${table}%5D"], a[href*="edit[${table}]"]`)
-      .first();
-    if ((await link.count()) === 0) {
+    // Find the signed edit[table][pid]=new link on the New Record page.
+    // Tables with several record types (e.g. News on TYPO3 v14) hide these links in a collapsed group.
+    const linkSel = `a[href*="edit%5B${table}%5D"], a[href*="edit[${table}]"]`;
+    const allLinks = listFrame.locator(linkSel);
+    if ((await allLinks.count()) === 0) {
       throw new Error(`Table "${table}" is not offered on the New Record page for PID ${pid}.`);
     }
-    await link.click();
+    let link = allLinks.first();
+    const n = await allLinks.count();
+    let anyVisible = false;
+    for (let i = 0; i < n; i++) {
+      if (await allLinks.nth(i).isVisible().catch(() => false)) {
+        link = allLinks.nth(i);
+        anyVisible = true;
+        break;
+      }
+    }
+    if (!anyVisible) {
+      const toggle = listFrame
+        .locator(`button[data-bs-target="#${table}-types"], [data-bs-toggle="collapse"][aria-controls="${table}-types"]`)
+        .first();
+      if ((await toggle.count()) > 0) {
+        await toggle.click({ timeout: 5000 }).catch(() => {});
+        await page.waitForTimeout(500);
+      }
+      for (let i = 0; i < n; i++) {
+        if (await allLinks.nth(i).isVisible().catch(() => false)) {
+          link = allLinks.nth(i);
+          break;
+        }
+      }
+    }
+    await link.click({ timeout: 10000 });
     await listFrame.waitForLoadState("networkidle").catch(() => {});
     await page.waitForTimeout(600);
 
@@ -337,6 +377,8 @@ export class BaseTypo3Adapter implements Typo3Adapter {
       await el.selectOption(String(value)).catch(async () => {
         await el.selectOption({ index: 0 }).catch(() => {});
       });
+      await formFrame.waitForTimeout(400);
+      await this.dismissUnsavedModalIfPresent(formFrame.page());
       return true;
     }
     if (inputType === "checkbox") {
@@ -419,7 +461,9 @@ export class BaseTypo3Adapter implements Typo3Adapter {
   async closeForm(formFrame: Frame): Promise<void> {
     const closeBtn = formFrame.locator(this.selectors.formCloseButton).first();
     if (await closeBtn.count()) {
-      await closeBtn.click();
+      await closeBtn.click({ timeout: 5000 }).catch(() => {});
+      await formFrame.waitForTimeout(400);
+      await this.dismissUnsavedModalIfPresent(formFrame.page()).catch(() => {});
       await formFrame.waitForLoadState("networkidle").catch(() => {});
       await formFrame.waitForTimeout(500);
     }
