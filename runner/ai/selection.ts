@@ -2,7 +2,22 @@ import type { Discovery, TestCase } from "../types.js";
 
 export type Source = "core" | "third-party" | "custom";
 export type Scope = "content_elements" | "plugins" | "records";
-export interface Selection { scope: Scope; items: string[]; }
+export interface SelectionEntry { scope: Scope; id: string; }
+export interface Selection {
+  scope?: Scope;
+  items?: string[];
+  entries?: SelectionEntry[];
+}
+
+export function selectionEntries(selection: Selection): SelectionEntry[] {
+  if (Array.isArray(selection.entries) && selection.entries.length) {
+    return selection.entries.filter((e) => e && e.scope && e.id);
+  }
+  if (selection.scope && Array.isArray(selection.items)) {
+    return [...new Set(selection.items)].map((id) => ({ scope: selection.scope!, id }));
+  }
+  return [];
+}
 
 type Item = { extension?: string; source?: string; isCustom?: boolean; ctype?: string; identifier?: string; table?: string; listType?: string | null };
 

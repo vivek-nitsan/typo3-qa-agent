@@ -140,6 +140,16 @@ test("Grok provider classifies upgrade comparison with mocked HTTP response", as
   assert.equal(verdict.fixList.length, 1);
 });
 
+test("Cursor CLI provider falls back is handled by buildTestPlan", async () => {
+  const { buildTestPlan } = await import("../runner/ai/provider.js");
+  const plan = await buildTestPlan(sampleDiscovery, "Test text element", loadConfig({
+    aiProvider: "cursor",
+    cursorCliBin: "nonexistent-cursor-agent-xyz",
+  }));
+  assert.equal(plan.aiProvider, "Rule-based");
+  assert.ok(plan.testCases.some((tc) => tc.ctype === "text"));
+});
+
 test("Cursor CLI provider works with stubbed cursor-agent executable", () => {
   const tmpDir = mkdtempSync(join(tmpdir(), "qa-cursor-stub-"));
   const stubPath = join(tmpDir, "cursor-agent");

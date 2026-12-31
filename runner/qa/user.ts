@@ -172,7 +172,7 @@ function manualSteps(role: QaRole, username: string): string {
     role === "admin"
       ? "     Enable Admin for the QA admin user."
       : "     Create a non-admin user and assign it to an editor group with access to the pages, content elements and record tables to test.",
-    "     On a server with the companion extension you can also run: TYPO3_CONTEXT=Development vendor/bin/typo3 qa:user --username=" + username + " --role=" + role + " --generate",
+    "     With a TYPO3 CLI you can also run: npx qa-agent doctor --create-user" + (role === "editor" ? " --role editor" : ""),
     `  2. Set ${keys.user} and ${keys.password} in .env (or in your CI/cloud secrets).`,
     "  3. Run npx qa-agent doctor again.",
   ].join("\n");

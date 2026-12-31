@@ -33,21 +33,21 @@ function formatAiBadge(aiProvider: string, aiModel?: string): string {
 }
 
 const BASE_CSS = `
-:root { --bg:#f8fafc; --card:#ffffff; --border:#e2e8f0; --text:#0f172a; --muted:#64748b; --pass:#16a34a; --fail:#dc2626; --warn:#d97706; --info:#2563eb; }
+:root { --bg:#f3f5f8; --card:#ffffff; --border:#e4e8ef; --text:#172033; --muted:#667085; --pass:#157a3a; --fail:#c0262d; --warn:#b45309; --info:#1d4ed8; }
 * { box-sizing:border-box; }
-body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); line-height:1.5; }
+body { margin:0; font-family:"Segoe UI",system-ui,-apple-system,Roboto,sans-serif; background:radial-gradient(1000px 360px at 8% -8%, rgba(29,78,216,.08), transparent 50%), var(--bg); color:var(--text); line-height:1.5; }
 .wrap { max-width:1280px; margin:0 auto; padding:28px 24px 64px; }
-.header { background:linear-gradient(135deg,#0f172a,#1e293b); color:#fff; padding:28px 32px; border-radius:14px; margin-bottom:24px; }
-.header h1 { margin:0 0 8px; font-size:24px; }
+.header { background:linear-gradient(135deg,#0f172a,#1e3a5f); color:#fff; padding:28px 32px; border-radius:18px; margin-bottom:24px; box-shadow:0 16px 40px rgba(15,23,42,.18); }
+.header h1 { margin:0 0 8px; font-size:26px; letter-spacing:-.03em; }
 .meta { display:flex; flex-wrap:wrap; gap:10px; font-size:13px; opacity:0.92; margin-top:12px; }
 .chip { background:rgba(255,255,255,0.14); padding:4px 10px; border-radius:999px; font-weight:500; }
 .chip-ai { background:#ff8700; color:#fff; font-weight:600; }
 .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:14px; margin-bottom:24px; }
-.kpi { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px 18px; }
+.kpi { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:16px 18px; box-shadow:0 8px 24px rgba(23,32,51,.05); }
 .kpi .label { font-size:12px; text-transform:uppercase; letter-spacing:0.05em; color:var(--muted); }
 .kpi .val { font-size:28px; font-weight:700; margin-top:4px; }
 .pass { color:var(--pass); } .fail { color:var(--fail); } .warn { color:var(--warn); } .info { color:var(--info); }
-.card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:20px; margin-bottom:18px; }
+.card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:20px; margin-bottom:18px; box-shadow:0 8px 24px rgba(23,32,51,.05); }
 .card h2 { margin:0 0 14px; font-size:18px; }
 .section-heading { margin:28px 0 12px; font-size:19px; border-bottom:2px solid var(--border); padding-bottom:6px; }
 .badge { display:inline-block; padding:2px 9px; border-radius:999px; font-size:12px; font-weight:600; text-transform:uppercase; }
@@ -59,10 +59,10 @@ table { width:100%; border-collapse:collapse; font-size:14px; }
 th, td { text-align:left; padding:10px 12px; border-bottom:1px solid var(--border); vertical-align:top; }
 th { background:#f1f5f9; font-weight:600; color:#334155; }
 .screens { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:12px; margin-top:12px; }
-.screen-box { border:1px solid var(--border); border-radius:8px; overflow:hidden; background:#fff; }
+.screen-box { border:1px solid var(--border); border-radius:10px; overflow:hidden; background:#fff; }
 .screen-box .cap { font-size:12px; font-weight:600; padding:6px 10px; background:#f8fafc; border-bottom:1px solid var(--border); color:#475569; }
-.screen-box img { width:100%; height:auto; display:block; }
-.verdict-banner { padding:20px 24px; border-radius:12px; margin-bottom:20px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:16px; }
+.screen-box img { width:100%; height:auto; display:block; cursor:zoom-in; }
+.verdict-banner { padding:20px 24px; border-radius:14px; margin-bottom:20px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:16px; }
 .v-matches { background:#dcfce7; border:1px solid #86efac; color:#14532d; }
 .v-minor { background:#fef3c7; border:1px solid #fcd34d; color:#78350f; }
 .v-regressions { background:#fee2e2; border:1px solid #fca5a5; color:#7f1d1d; }
@@ -70,6 +70,28 @@ th { background:#f1f5f9; font-weight:600; color:#334155; }
 .diff-lines, pre.code-diff { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; background:#0f172a; color:#e2e8f0; padding:10px 12px; border-radius:8px; overflow-x:auto; margin-top:8px; white-space:pre-wrap; }
 .diff-add { color:#86efac; } .diff-rem { color:#fca5a5; }
 ul { margin:6px 0; padding-left:20px; }
+.filters { display:flex; gap:8px; flex-wrap:wrap; margin:0 0 16px; }
+.filters button { border:1px solid var(--border); background:#fff; border-radius:999px; padding:6px 12px; cursor:pointer; font:inherit; }
+.filters button.on { background:var(--info); border-color:var(--info); color:#fff; }
+.case-card[hidden] { display:none; }
+.lightbox { position:fixed; inset:0; background:rgba(10,14,20,.78); display:none; align-items:center; justify-content:center; z-index:20; padding:24px; }
+.lightbox.on { display:flex; }
+.lightbox img { max-width:min(1200px,96vw); max-height:86vh; border-radius:10px; }
+`;
+
+const REPORT_SCRIPT = `
+<div class="lightbox" id="lightbox"><img alt="Screenshot preview"></div>
+<script>
+document.querySelectorAll("[data-status-filter]").forEach((btn) => btn.addEventListener("click", () => {
+  document.querySelectorAll("[data-status-filter]").forEach((b) => b.classList.toggle("on", b === btn));
+  const want = btn.getAttribute("data-status-filter");
+  document.querySelectorAll(".case-card").forEach((card) => { card.hidden = want !== "all" && card.getAttribute("data-status") !== want; });
+}));
+const box = document.getElementById("lightbox");
+document.querySelectorAll(".screen-box img").forEach((img) => img.addEventListener("click", () => { box.querySelector("img").src = img.src; box.classList.add("on"); }));
+box.addEventListener("click", () => box.classList.remove("on"));
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") box.classList.remove("on"); });
+</script>
 `;
 
 function renderTestCaseCard(r: TestCaseResult): string {
@@ -98,7 +120,7 @@ function renderTestCaseCard(r: TestCaseResult): string {
       : `CType: <code>${esc(r.ctype)}</code>`;
 
   return `
-  <div class="card">
+  <div class="card case-card" data-status="${esc(r.status)}">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
       <div>
         <strong>${esc(r.id)} — ${esc(r.name)}</strong>
@@ -291,11 +313,17 @@ export function renderQaHtmlReport(result: QaRunResult, coverage?: Coverage): st
 
   ${result.codeCheck ? renderCodeQualitySection(result.codeCheck) : ""}
   ${renderA11ySection(result.a11y)}
+  <div class="filters">
+    <button type="button" class="on" data-status-filter="all">All cases</button>
+    <button type="button" data-status-filter="passed">Passed</button>
+    <button type="button" data-status-filter="failed">Failed</button>
+    <button type="button" data-status-filter="skipped">Skipped</button>
+  </div>
   ${renderSection("Content Elements", ceResults)}
   ${renderSection("Plugins", pluginResults)}
   ${renderSection("TCA Record Tables", recordResults)}
   ${renderSection("Backend Modules Smoke Check", moduleResults)}
-</div></body></html>`;
+</div>${REPORT_SCRIPT}</body></html>`;
 }
 
 export function renderCompareHtmlReport(result: CompareResult): string {
@@ -407,7 +435,7 @@ ${backendSectionHtml((result as unknown as { backend?: BackendComparison }).back
 
   <h2 style="margin:24px 0 12px">Page-by-Page Side-by-Side Comparison (${result.pages.length})</h2>
   ${pagesHtml}
-</div></body></html>`;
+</div>${REPORT_SCRIPT}</body></html>`;
 }
 
 export function writeHtmlReport(inputJsonPath: string, outputHtmlPath: string): string {

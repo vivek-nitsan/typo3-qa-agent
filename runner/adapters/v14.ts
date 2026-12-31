@@ -4,7 +4,7 @@ import { BaseTypo3Adapter, Typo3Selectors } from "./base.js";
  * Verified against live TYPO3 14.3.14 backend markup:
  * - Page module CE cards: [data-table="tt_content"][data-uid][data-ctype]
  * - New CE button: typo3-backend-new-content-element-wizard-button
- * - Wizard items: button.item[data-identifier] in light DOM; tabs: button.navigation-item[data-identifier]
+ * - Wizard: typo3-backend-new-record-wizard shadow DOM; items button.item[data-identifier]; tabs button.navigation-item[data-identifier]. Only the selected category is rendered. DCE items use id dce_{ctype}.
  * - Save button: button[name="_savedok"][form="EditDocumentController"]
  * - Close button: button[title="Close"]
  */

@@ -26,6 +26,7 @@ Discovery resolves the effective page TSconfig, wizard items and TCEFORM setting
 - If the user explicitly asks for an item that is only hidden from the wizard but still allowed by TCEFORM, include the item normally. The runner tries the wizard and then opens the record edit form with `defVals`.
 - Use `--force-hidden` to include hidden but allowed items in a generated plan. Never use the edit form for items removed by TCEFORM.
 - If an item is missing from the wizard at runtime, the runner falls back to the edit form when TCEFORM allows it; otherwise it marks the case skipped.
+- Named CType and list_type keys from discovery are planned first. DCE plugins use keys such as `dce_dceuid18`. On TYPO3 14 the wizard id is `{group}_{ctype}`, for example `dce_dce_dceuid18`.
 
 ## Built-in case types
 

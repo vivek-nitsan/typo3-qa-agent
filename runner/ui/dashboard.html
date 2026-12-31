@@ -5,76 +5,103 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TYPO3 QA dashboard</title>
 <style>
-  :root { --bg:#f6f7f9; --card:#fff; --line:#e3e6eb; --text:#1f2430; --muted:#667085; --accent:#2563eb; --ok:#16803c; --bad:#c0262d; --warn:#b45309; --soft:#eef2ff; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#111418; --card:#1a1e24; --line:#2b313a; --text:#e6e8ec; --muted:#9aa3b2; --accent:#60a5fa; --soft:#1f2937; } }
+  :root {
+    --bg:#f3f5f8; --card:#fff; --line:#e4e8ef; --text:#172033; --muted:#667085; --accent:#1d4ed8;
+    --accent-2:#0f766e; --ok:#157a3a; --bad:#c0262d; --warn:#b45309; --soft:#eef3ff; --shadow:0 10px 30px rgba(23,32,51,.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f141b; --card:#171d26; --line:#2b3442; --text:#e8edf5; --muted:#9aa6b8; --accent:#7aa2ff; --accent-2:#5eead4; --soft:#1d2838; --shadow:0 10px 30px rgba(0,0,0,.28); }
+  }
   * { box-sizing:border-box; }
-  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
-  header { display:flex; flex-wrap:wrap; align-items:center; gap:12px 16px; padding:14px 20px; background-color:#fff; border-bottom:1px solid var(--line); box-shadow:0 2px 6px rgba(0,0,0,.08); position:fixed; top:0; left:0; right:0; z-index:1000; }
-  @media (prefers-color-scheme: dark) { header { background-color:#1a1e24; } }
-  body { padding-top:var(--header-h, 64px); }
-  html { scroll-padding-top:var(--header-h, 64px); }
-  main { position:relative; z-index:0; isolation:isolate; }
-  header h1 { font-size:16px; margin:0; }
-  nav { display:flex; gap:4px; }
-  nav button { border:0; background:transparent; color:var(--muted); padding:6px 12px; border-radius:8px; cursor:pointer; font:inherit; }
-  nav button.on { background:var(--soft); color:var(--accent); font-weight:600; }
+  body { margin:0; background:radial-gradient(1200px 400px at 10% -10%, rgba(29,78,216,.08), transparent 50%), var(--bg); color:var(--text); font:14.5px/1.5 "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif; }
+  header { display:flex; flex-wrap:wrap; align-items:center; gap:12px 18px; padding:12px 22px; background:color-mix(in srgb, var(--card) 92%, transparent); backdrop-filter:blur(12px); border-bottom:1px solid var(--line); position:fixed; top:0; left:0; right:0; z-index:1000; }
+  body { padding-top:var(--header-h, 68px); }
+  html { scroll-padding-top:var(--header-h, 68px); }
+  .brand { display:flex; flex-direction:column; min-width:120px; }
+  header h1 { font-size:16px; margin:0; letter-spacing:-.02em; }
+  #viewLabel { font-size:12px; }
+  nav { display:flex; gap:4px; padding:4px; background:var(--soft); border-radius:12px; }
+  nav button { border:0; background:transparent; color:var(--muted); padding:7px 12px; border-radius:9px; cursor:pointer; font:inherit; }
+  nav button:hover { color:var(--text); background:color-mix(in srgb, var(--card) 70%, transparent); }
+  nav button.on { background:var(--card); color:var(--accent); font-weight:650; box-shadow:var(--shadow); }
   .spacer { flex:1; }
   .muted { color:var(--muted); }
-  main { max-width:1100px; margin:20px auto 60px; padding:0 16px; }
-  section.card, .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 18px; margin-bottom:14px; }
-  h2 { font-size:15px; margin:0 0 10px; }
-  h3 { font-size:14px; margin:14px 0 6px; }
-  label { display:block; font-weight:500; margin:8px 0 4px; }
-  input[type=text], input[type=url], input[type=password], input[type=number], select, textarea { width:100%; padding:7px 10px; border:1px solid var(--line); border-radius:8px; font:inherit; background:var(--card); color:var(--text); }
-  textarea { min-height:70px; }
+  main { position:relative; z-index:0; isolation:isolate; max-width:1180px; margin:22px auto 72px; padding:0 18px; }
+  section.card, .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:18px 20px; margin-bottom:16px; box-shadow:var(--shadow); }
+  h2 { font-size:16px; margin:0 0 12px; letter-spacing:-.02em; }
+  h3 { font-size:14px; margin:16px 0 8px; }
+  label { display:block; font-weight:550; margin:8px 0 4px; }
+  input[type=text], input[type=url], input[type=password], input[type=number], input[type=search], select, textarea { width:100%; padding:9px 11px; border:1px solid var(--line); border-radius:10px; font:inherit; background:var(--card); color:var(--text); }
+  input:focus, select:focus, textarea:focus, button:focus-visible { outline:2px solid color-mix(in srgb, var(--accent) 55%, white); outline-offset:1px; }
+  textarea { min-height:84px; resize:vertical; }
   .row { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
   .row3 { display:grid; grid-template-columns:1fr 1fr 1fr; gap:12px; }
-  button { font:inherit; border-radius:8px; padding:7px 14px; border:1px solid var(--line); background:var(--card); color:var(--text); cursor:pointer; }
-  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
-  button.danger { color:var(--bad); border-color:var(--bad); }
+  button { font:inherit; border-radius:10px; padding:8px 14px; border:1px solid var(--line); background:var(--card); color:var(--text); cursor:pointer; transition:border-color .15s, background .15s, transform .15s; }
+  button:hover:not(:disabled) { border-color:color-mix(in srgb, var(--accent) 45%, var(--line)); }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:650; }
+  button.primary:hover:not(:disabled) { filter:brightness(1.05); }
+  button.danger { color:var(--bad); border-color:color-mix(in srgb, var(--bad) 45%, var(--line)); }
   button:disabled { opacity:.55; cursor:default; }
+  button.busy { position:relative; }
   table { width:100%; border-collapse:collapse; }
-  th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
-  th { color:var(--muted); font-weight:500; font-size:13px; }
+  th, td { text-align:left; padding:10px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:550; font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+  tbody tr:hover td { background:color-mix(in srgb, var(--soft) 70%, transparent); }
   tr.active td { background:var(--soft); }
-  .pill { display:inline-block; padding:1px 8px; border-radius:999px; font-size:12px; border:1px solid var(--line); }
+  .pill { display:inline-block; padding:2px 9px; border-radius:999px; font-size:12px; border:1px solid var(--line); background:var(--soft); }
   .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); }
   .dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:6px; background:var(--muted); }
   .dot.ok { background:var(--ok); } .dot.bad { background:var(--bad); }
   .choices { display:flex; gap:8px; flex-wrap:wrap; }
-  .choice { border:1px solid var(--line); border-radius:10px; padding:8px 12px; cursor:pointer; }
+  .choice { border:1px solid var(--line); border-radius:12px; padding:10px 14px; cursor:pointer; }
   .choice.on { border-color:var(--accent); background:var(--soft); }
   .inline { display:inline-flex; align-items:center; gap:6px; font-weight:400; margin:4px 12px 4px 0; }
   .hidden { display:none !important; }
-  .actions { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:10px; }
+  .actions { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:12px; }
   .quick button { border-radius:999px; }
-  .errors { color:var(--bad); margin-top:8px; }
-  .note { background:var(--soft); border-radius:8px; padding:8px 12px; font-size:13px; margin:8px 0; }
-  pre.log { background:#0f172a; color:#d1d5db; padding:10px; border-radius:8px; max-height:240px; overflow:auto; font-size:12px; white-space:pre-wrap; }
+  .errors { color:var(--bad); margin-top:8px; white-space:pre-wrap; }
+  .note { background:var(--soft); border-radius:10px; padding:10px 12px; font-size:13px; margin:8px 0; }
+  pre.log { background:#0f172a; color:#d1d5db; padding:12px; border-radius:12px; max-height:240px; overflow:auto; font-size:12px; white-space:pre-wrap; }
   .thumbs { display:flex; gap:8px; flex-wrap:wrap; }
-  .thumbs img { height:90px; border:1px solid var(--line); border-radius:6px; cursor:pointer; }
-  .case { display:flex; gap:8px; padding:4px 0; border-bottom:1px dashed var(--line); }
+  .thumbs img, .side img { border:1px solid var(--line); border-radius:8px; cursor:zoom-in; }
+  .thumbs img { height:90px; }
+  .case { display:flex; gap:8px; align-items:flex-start; padding:8px 6px; border-bottom:1px solid var(--line); border-radius:8px; }
+  .case:hover { background:var(--soft); }
   .chips { display:flex; flex-wrap:wrap; gap:6px; }
-  .chip { border:1px solid var(--line); border-radius:999px; padding:3px 10px; cursor:pointer; background:var(--card); color:var(--text); font:inherit; font-size:13px; }
-  .chip:hover { border-color:var(--accent); }
+  .chip { border:1px solid var(--line); border-radius:999px; padding:5px 11px; cursor:pointer; background:var(--card); color:var(--text); font:inherit; font-size:13px; }
+  .chip:hover { border-color:var(--accent); background:var(--soft); }
   .side { display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; margin-bottom:14px; }
-  .side img { width:100%; border:1px solid var(--line); border-radius:6px; }
+  .side img { width:100%; }
   .side h4 { margin:0 0 4px; font-size:13px; color:var(--muted); font-weight:500; }
   details summary { cursor:pointer; color:var(--muted); }
-  @media (max-width:700px){ .row, .row3, .side { grid-template-columns:1fr; } }
+  @media (max-width:800px){ .row, .row3, .side { grid-template-columns:1fr; } nav { width:100%; overflow:auto; } }
   .src { display:inline-block; padding:0 7px; border-radius:999px; font-size:11px; line-height:18px; border:1px solid var(--line); color:var(--muted); font-weight:400; white-space:nowrap; }
   .src.core { color:#1d4ed8; border-color:#93c5fd; background:#eff6ff; }
   .src.third-party { color:#92400e; border-color:#fcd34d; background:#fffbeb; }
   .src.custom { color:#6d28d9; border-color:#c4b5fd; background:#f5f3ff; }
   .group-head { display:flex; align-items:center; gap:8px; margin:14px 0 4px; flex-wrap:wrap; }
   .group-head .actions { margin:0 0 0 auto; }
-  .group-head button { padding:2px 9px; font-size:12px; }
-  [data-source-filter].on { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .group-head button { padding:3px 9px; font-size:12px; }
+  [data-source-filter].on, [data-status-filter].on { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .toolbar { position:sticky; top:calc(var(--header-h, 68px) + 8px); z-index:5; background:var(--card); padding:8px 0 4px; }
+  .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; margin:8px 0 12px; }
+  .stat { border:1px solid var(--line); border-radius:12px; padding:10px 12px; background:var(--soft); }
+  .stat b { display:block; font-size:20px; }
+  .section-title { display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
+  .lightbox { position:fixed; inset:0; background:rgba(10,14,20,.78); display:flex; align-items:center; justify-content:center; z-index:2000; padding:24px; }
+  .lightbox img { max-width:min(1200px, 96vw); max-height:86vh; border-radius:10px; box-shadow:0 20px 60px rgba(0,0,0,.4); }
+  .lightbox button { position:absolute; top:16px; right:16px; }
+  .case-detail { display:none; padding:8px 0 4px 22px; color:var(--muted); }
+  tr.open .case-detail, .case-row.open .case-detail { display:block; }
+  @media (max-width:700px){ .stats { grid-template-columns:1fr 1fr; } }
 </style>
 </head>
 <body>
 <header>
-  <h1>TYPO3 QA dashboard</h1>
+  <div class="brand">
+    <h1>TYPO3 QA</h1>
+    <span class="muted" id="viewLabel">Projects</span>
+  </div>
   <nav id="nav">
     <button data-view="projects">Projects</button>
     <button data-view="settings">Settings</button>
@@ -174,11 +201,18 @@
         <div class="row3">
           <div><label>Client name (for summary)</label><input type="text" id="x-clientName"></div>
           <div><label>Summary language</label><select id="x-clientLanguage"><option value="en">English</option><option value="de">Deutsch</option></select></div>
-          <div><label>AI provider for planning</label><select id="x-aiProvider"><option value="rules">None (built-in rules)</option><option value="grok">Grok (XAI_API_KEY)</option><option value="cursor">Cursor CLI</option><option value="auto">Auto</option></select></div>
         </div>
         <div style="margin-top:8px"><label class="inline"><input type="checkbox" id="x-keepUser"> Keep QA user between runs (default: remove qa_bot and its group after every run)</label></div>
         <div class="row"><div><label>Old / live project folder (backend comparison)</label><input type="text" id="x-oldProject" placeholder="/path/to/old-project"></div><div><label>New / staging project folder (backend comparison)</label><input type="text" id="x-newProject" placeholder="empty = this project"></div></div>
-        <div id="xaiWrap"><label>XAI API key</label><input type="password" id="x-xaiApiKey" style="max-width:420px"></div>
+      </div>
+      <div class="card">
+        <h2>AI</h2>
+        <div class="row3">
+          <div><label>AI provider for planning</label><select id="x-aiProvider"><option value="rules">None</option><option value="cursor">Cursor</option><option value="grok">Grok</option></select></div>
+        </div>
+        <div id="cursorWrap"><label>Cursor API key</label><input type="password" id="x-cursorApiKey" style="max-width:420px" autocomplete="off"></div>
+        <div id="xaiWrap"><label>XAI API key</label><input type="password" id="x-xaiApiKey" style="max-width:420px" autocomplete="off"></div>
+        <div class="actions"><button type="button" id="testAiBtn">Test AI</button><span class="muted" id="testAiMsg"></span></div>
       </div>
       <div class="card">
         <div class="actions"><button type="button" id="testBtn">Test connection</button><button type="submit" class="primary">Save</button><span class="muted" id="saveMsg"></span></div>
@@ -195,6 +229,7 @@
       <textarea id="instruction" placeholder="e.g. test header element"></textarea>
       <div class="actions quick">
         <button data-quick="all">Whole testing</button>
+        <button data-quick="choose">Choose items</button>
         <button data-quick="content_elements">Content elements</button>
         <button data-quick="plugins">Plugins</button>
         <button data-quick="records">Records</button>
@@ -209,13 +244,16 @@
     </div>
 <div class="card hidden" id="pickerCard">
   <h2 id="pickerTitle">Choose items</h2>
-  <div class="actions" style="margin-top:0">
-    <button type="button" data-source-filter="core">Core</button>
-    <button type="button" data-source-filter="third-party">Third-party</button>
-    <button type="button" data-source-filter="custom">Custom</button>
-    <input type="text" id="pickerSearch" placeholder="Search items or extensions" style="max-width:320px;flex:1">
+  <div class="toolbar">
+    <div class="actions" style="margin-top:0">
+      <button type="button" data-source-filter="core">Core</button>
+      <button type="button" data-source-filter="third-party">Third-party</button>
+      <button type="button" data-source-filter="custom">Custom</button>
+      <input type="search" id="pickerSearch" placeholder="Search items or extensions" style="max-width:320px;flex:1">
+    </div>
+    <div class="actions"><button type="button" id="pickerAll">Select all</button><button type="button" id="pickerNone">Select none</button><span class="spacer" style="flex:1"></span><span class="muted" id="pickerCount"></span></div>
+    <div class="chips" id="pickerSelected"></div>
   </div>
-  <div class="actions"><button type="button" id="pickerAll">Select all</button><button type="button" id="pickerNone">Select none</button><span class="spacer" style="flex:1"></span><span class="muted" id="pickerCount"></span></div>
   <div id="pickerList"></div>
   <div class="actions"><button type="button" class="primary" id="pickerPlan">Plan selected</button><button type="button" id="pickerCancel">Cancel</button><button type="button" id="pickerRefresh">Refresh discovery</button></div>
 </div>
@@ -227,6 +265,7 @@
     </div>
     <div class="card hidden" id="progressCard">
       <h2>Progress <span class="pill" id="jobStatus"></span></h2>
+      <div class="stats" id="progressStats"></div>
       <div id="coverageBanner" class="hidden" style="padding:10px 14px;border-radius:8px;margin:8px 0;background:#fff3cd;border:1px solid #e0b400;color:#5c4400"></div>
       <div id="progressList"></div>
       <h3>Screenshots</h3>
@@ -249,10 +288,15 @@
     <div class="card">
       <h2>Discovery <button id="refreshDiscovery" style="float:right">Refresh</button></h2>
       <div class="muted" id="discInfo">Loading…</div>
+      <input type="search" id="discSearch" placeholder="Search content elements, plugins, records, modules" style="margin:8px 0 4px">
       <div id="discBody"></div>
     </div>
   </div>
 </main>
+<div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="Screenshot preview">
+  <button type="button" id="lightboxClose">Close</button>
+  <img id="lightboxImg" alt="Screenshot preview">
+</div>
 <script>
 const TOKEN = new URLSearchParams(location.search).get("token") || "";
 const $ = (id) => document.getElementById(id);
@@ -263,7 +307,7 @@ let currentJob = null;
 let events = null;
 let lastReportDir = "";
 const SITES = ["local", "staging", "live", "old", "new"];
-const EXTRA = ["oldProject", "newProject", "maxCases", "compareMaxPages", "recordTables", "role", "editorUser", "editorPassword", "a11y", "visualTolerance", "codePath", "clientName", "clientLanguage", "aiProvider", "xaiApiKey"];
+const EXTRA = ["oldProject", "newProject", "maxCases", "compareMaxPages", "recordTables", "role", "editorUser", "editorPassword", "a11y", "visualTolerance", "codePath", "clientName", "clientLanguage", "aiProvider", "xaiApiKey", "cursorApiKey"];
 
 async function api(path, body, project) {
   const u = new URL(path, location.origin);
@@ -281,12 +325,27 @@ function show(view) {
   document.querySelectorAll(".view").forEach((v) => v.classList.add("hidden"));
   $("view-" + view).classList.remove("hidden");
   document.querySelectorAll("#nav button").forEach((b) => b.classList.toggle("on", b.dataset.view === view));
+  $("viewLabel").textContent = view.charAt(0).toUpperCase() + view.slice(1);
   location.hash = view;
   if (view === "projects") loadProjects();
   if (view === "settings") loadSettings();
   if (view === "reports") loadReports();
   if (view === "discovery") loadDiscovery(false);
 }
+function openLightbox(src) {
+  $("lightboxImg").src = src;
+  $("lightbox").classList.remove("hidden");
+}
+function closeLightbox() { $("lightbox").classList.add("hidden"); $("lightboxImg").src = ""; }
+$("lightboxClose").onclick = closeLightbox;
+$("lightbox").onclick = (e) => { if (e.target === $("lightbox")) closeLightbox(); };
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeLightbox(); });
+document.addEventListener("click", (e) => {
+  const img = e.target.closest(".thumbs img, .side img");
+  if (!img) return;
+  e.preventDefault();
+  openLightbox(img.src);
+});
 document.querySelectorAll("#nav button").forEach((b) => (b.onclick = () => show(b.dataset.view)));
 
 async function loadProjects() {
@@ -346,7 +405,8 @@ function refreshSettings() {
   $("sec-upgrade").classList.toggle("hidden", m !== "upgrade");
   $("beExisting").classList.toggle("hidden", beLogin() !== "existing");
   $("editorCreds").classList.toggle("hidden", $("x-role").value !== "editor");
-  $("xaiWrap").classList.toggle("hidden", ![$("x-aiProvider").value].some((v) => v === "grok" || v === "auto"));
+  $("xaiWrap").classList.toggle("hidden", $("x-aiProvider").value !== "grok");
+  $("cursorWrap").classList.toggle("hidden", $("x-aiProvider").value !== "cursor");
   const w = m === "staging-live" ? $("stagingUrl").value : m === "upgrade" ? $("newUrl").value : $("localUrl").value;
   const h = hostOf(w);
   const need = h && !isLocalHost(h) && !((settings && settings.allowedHosts) || []).includes(h);
@@ -387,8 +447,10 @@ async function loadSettings() {
     const el = $("x-" + k);
     if (el) el.value = s.extra[k] || (el.tagName === "SELECT" ? el.options[0].value : "");
   }
+  if ($("x-aiProvider").value === "auto") $("x-aiProvider").value = s.extra.xaiApiKeySet ? "grok" : "rules";
   $("x-editorPassword").placeholder = s.extra.editorPasswordSet ? "Saved (leave empty to keep)" : "";
   $("x-xaiApiKey").placeholder = s.extra.xaiApiKeySet ? "Saved (leave empty to keep)" : "";
+  $("x-cursorApiKey").placeholder = s.extra.cursorApiKeySet ? "Saved (leave empty to keep)" : "";
   $("saveMsg").textContent = "";
   refreshSettings();
 }
@@ -415,10 +477,16 @@ $("settingsForm").onsubmit = async (ev) => {
   if (r.status !== 200) { $("settingsErrors").innerHTML = (r.data.errors || ["Could not save"]).map(esc).join("<br>"); return; }
   $("saveMsg").textContent = "Saved to " + r.data.path;
 };
+$("testAiBtn").onclick = async () => {
+  $("testAiBtn").disabled = true; $("testAiBtn").classList.add("busy"); $("testAiMsg").textContent = "Checking…";
+  const r = await api("/api/test-ai", collectSettings());
+  $("testAiBtn").disabled = false; $("testAiBtn").classList.remove("busy");
+  $("testAiMsg").textContent = (r.data && r.data.detail) || (r.data.errors || ["AI check failed"]).join(" ");
+};
 $("testBtn").onclick = async () => {
-  $("testBtn").disabled = true; $("checkResults").textContent = "Checking…";
+  $("testBtn").disabled = true; $("testBtn").classList.add("busy"); $("checkResults").textContent = "Checking…";
   const r = await api("/api/test", collectSettings());
-  $("testBtn").disabled = false;
+  $("testBtn").disabled = false; $("testBtn").classList.remove("busy");
   if (r.status !== 200) { $("checkResults").textContent = (r.data.errors || ["Check failed"]).join(" "); return; }
   $("checkResults").innerHTML = r.data.results.map((x) => `<div style="padding:3px 0"><span class="dot ${x.ok ? "ok" : "bad"}"></span><b>${esc(x.item)}</b>: ${esc(x.detail)}</div>`).join("");
 };
@@ -427,12 +495,16 @@ $("testBtn").onclick = async () => {
 let pending = null;
 async function plan(req) {
   $("runError").textContent = "";
-  if (!req.items) $("pickerCard").classList.add("hidden");
+  if (!req.items && !req.entries) $("pickerCard").classList.add("hidden");
   $("planCard").classList.add("hidden");
   $("progressCard").classList.add("hidden");
   $("planBtn").disabled = true;
+  $("planBtn").classList.add("busy");
+  $("planBtn").textContent = "Planning…";
   const r = await api("/api/plan", req);
   $("planBtn").disabled = false;
+  $("planBtn").classList.remove("busy");
+  $("planBtn").textContent = "Plan";
   if (r.status !== 200) { $("runError").textContent = (r.data.errors || ["Planning failed"]).join(" "); return; }
   currentJob = r.data;
   if (currentJob.status === "failed") { $("runError").textContent = currentJob.error + "\n" + currentJob.log.slice(-5).join("\n"); return; }
@@ -451,7 +523,7 @@ $("planBtn").onclick = () => plan({ kind: "test", instruction: $("instruction").
 document.querySelectorAll("[data-quick]").forEach((b) => (b.onclick = () => {
   const q = b.dataset.quick;
   if (q === "all") plan({ kind: "test", all: true });
-  else if (["content_elements", "plugins", "records"].includes(q)) openPicker(q);
+  else if (q === "choose" || ["content_elements", "plugins", "records"].includes(q)) openPicker(q === "choose" ? "mixed" : q);
   else if (q === "staging-live" || q === "upgrade") plan({ kind: "compare", compareMode: q });
   else if (q === "code") plan({ kind: "code" });
   else if (q === "retest") retestLatest();
@@ -474,24 +546,41 @@ function groupHead(g, i, attr) {
 
 let picker = null;
 let pickerSave = Promise.resolve();
+const SCOPE_TITLES = { content_elements: "Content elements", plugins: "Plugins", records: "Records", mixed: "items" };
+function pickerKey(it) { return it.scope + ":" + it.id; }
 function pickerVisible() {
   const q = picker.search.trim().toLowerCase();
   return picker.items.filter((it) =>
     (!picker.filters.length || picker.filters.includes(it.source)) &&
-    (!q || (it.id + " " + it.label + " " + it.extension).toLowerCase().includes(q)));
+    (!q || (it.id + " " + it.label + " " + it.extension + " " + it.scope).toLowerCase().includes(q)));
 }
 function savePicker() {
-  const body = { scope: picker.scope, filters: [...picker.filters], selected: [...picker.selected], search: picker.search };
+  const body = { scope: "mixed", filters: [...picker.filters], selected: [...picker.selected], search: picker.search };
   const project = picker.project;
   pickerSave = pickerSave.then(() => api("/api/picker", body, project)).catch(() => undefined);
+}
+function discoveryItems(d) {
+  const pluginTypes = new Set((d.plugins || []).filter((x) => !x.listType).map((x) => x.ctype));
+  const ces = (d.contentElements || []).filter((c) => c.ctype !== "div" && !pluginTypes.has(c.ctype)).map((x) => ({
+    scope: "content_elements", id: x.ctype, label: x.label || "", extension: x.extension || "unknown", source: x.source || "unknown",
+    unavailable: x.availableInWizard === false || x.allowedOnPage === false,
+  }));
+  const plugins = (d.plugins || []).map((x) => ({
+    scope: "plugins", id: x.identifier, label: x.label || "", extension: x.extension || "unknown", source: x.source || "unknown",
+    unavailable: x.availableInWizard === false || x.allowedOnPage === false,
+  }));
+  const records = (d.recordTables || []).map((x) => ({
+    scope: "records", id: x.table, label: x.title || "", extension: x.extension || "unknown", source: x.source || "unknown",
+    unavailable: x.availableInWizard === false || x.allowedOnPage === false,
+  }));
+  return [...ces, ...plugins, ...records];
 }
 async function openPicker(scope, refresh = false) {
   $("runError").textContent = "";
   $("planCard").classList.add("hidden");
   $("progressCard").classList.add("hidden");
   $("pickerCard").classList.remove("hidden");
-  const titles = { content_elements: "Content elements", plugins: "Plugins", records: "Records" };
-  $("pickerTitle").textContent = "Choose " + titles[scope].toLowerCase();
+  $("pickerTitle").textContent = "Choose content elements, plugins and records";
   $("pickerList").innerHTML = '<div class="muted">Loading discovered items…</div>';
   $("pickerPlan").disabled = true;
   const project = projects.active;
@@ -502,24 +591,14 @@ async function openPicker(scope, refresh = false) {
     $("runError").textContent = (r.data.errors || ["Discovery failed"]).join(" ");
     return;
   }
-  const d = r.data.discovery;
-  const pluginTypes = new Set((d.plugins || []).filter((x) => !x.listType).map((x) => x.ctype));
-  const raw = scope === "plugins" ? (d.plugins || []) : scope === "records" ? (d.recordTables || []) : (d.contentElements || []).filter((c) => c.ctype !== "div" && !pluginTypes.has(c.ctype));
-  const items = raw.map((x) => ({
-    id: scope === "plugins" ? x.identifier : scope === "records" ? x.table : x.ctype,
-    label: (scope === "records" ? x.title : x.label) || "",
-    extension: x.extension || "unknown",
-    source: x.source || "unknown",
-    unavailable: x.availableInWizard === false || x.allowedOnPage === false,
-  }));
-  const last = saved.status === 200 ? saved.data[scope] : null;
+  const items = discoveryItems(r.data.discovery);
+  const last = saved.status === 200 ? (saved.data.mixed || saved.data[scope] || null) : null;
   const filters = last && Array.isArray(last.filters) ? last.filters : [];
+  const selectedIds = last && Array.isArray(last.selected) ? last.selected : [];
   picker = {
-    scope, project, items, filters,
+    scope: "mixed", project, items, filters, focus: scope,
     search: last && typeof last.search === "string" ? last.search : "",
-    selected: new Set(last && Array.isArray(last.selected)
-      ? last.selected.filter((id) => items.some((it) => it.id === id))
-      : items.filter((it) => filters.includes(it.source)).map((it) => it.id)),
+    selected: new Set(selectedIds.filter((id) => items.some((it) => pickerKey(it) === id || it.id === id)).map((id) => id.includes(":") ? id : (items.find((it) => it.id === id && (scope === "mixed" || it.scope === scope)) ? pickerKey(items.find((it) => it.id === id && (scope === "mixed" || it.scope === scope))) : id))),
   };
   $("pickerSearch").value = picker.search;
   renderPicker();
@@ -527,21 +606,32 @@ async function openPicker(scope, refresh = false) {
 function renderPicker() {
   if (!picker) return;
   document.querySelectorAll("[data-source-filter]").forEach((b) => b.classList.toggle("on", picker.filters.includes(b.dataset.sourceFilter)));
-  const groups = groupByExtension(pickerVisible());
-  $("pickerList").innerHTML = groups.map((g, i) =>
-    groupHead(g, i, "data-pickgroup") + g.items.map((it) =>
-      '<label class="case"><input type="checkbox" data-pick="' + esc(it.id) + '" ' + (picker.selected.has(it.id) ? "checked" : "") + '> <span>' + esc(it.label || it.id) + '</span> <span class="muted">' + esc(it.id) + '</span>' + (it.unavailable ? ' <span class="warn">not available on QA page</span>' : '') + ' <span style="margin-left:auto">' + sourceTag(it.source) + '</span></label>'
-    ).join("")
-  ).join("") || '<div class="muted" style="margin-top:12px">No matching items.</div>';
+  const visible = pickerVisible();
+  const sections = ["content_elements", "plugins", "records"].map((scope) => {
+    const scoped = visible.filter((it) => it.scope === scope);
+    const groups = groupByExtension(scoped);
+    return '<div class="section-title"><h3>' + SCOPE_TITLES[scope] + '</h3><span class="muted">' + scoped.length + '</span></div>' + (groups.map((g, i) =>
+      groupHead(g, scope + "-" + i, "data-pickgroup") + g.items.map((it) =>
+        '<label class="case"><input type="checkbox" data-pick="' + esc(pickerKey(it)) + '" ' + (picker.selected.has(pickerKey(it)) ? "checked" : "") + '> <span>' + esc(it.label || it.id) + '</span> <span class="muted">' + esc(it.id) + '</span>' + (it.unavailable ? ' <span class="warn">not available on QA page</span>' : '') + ' <span style="margin-left:auto">' + sourceTag(it.source) + '</span></label>'
+      ).join("")
+    ).join("") || '<div class="muted">No matching items.</div>');
+  }).join("");
+  $("pickerList").innerHTML = sections;
   $("pickerCount").textContent = picker.selected.size + " of " + picker.items.length + " selected" + (picker.selected.size ? "" : " · choose a filter or tick items");
+  $("pickerSelected").innerHTML = picker.items.filter((it) => picker.selected.has(pickerKey(it))).slice(0, 18).map((it) =>
+    '<button type="button" class="chip" data-unpick="' + esc(pickerKey(it)) + '">' + esc(it.label || it.id) + ' ×</button>'
+  ).join("") + (picker.selected.size > 18 ? '<span class="muted">+' + (picker.selected.size - 18) + ' more</span>' : "");
+  $("pickerSelected").querySelectorAll("[data-unpick]").forEach((b) => (b.onclick = () => { picker.selected.delete(b.dataset.unpick); changed(); }));
   $("pickerPlan").disabled = picker.selected.size === 0;
   $("pickerList").querySelectorAll("[data-pick]").forEach((c) => (c.onchange = () => {
     if (c.checked) picker.selected.add(c.dataset.pick); else picker.selected.delete(c.dataset.pick);
     changed();
   }));
   $("pickerList").querySelectorAll("[data-pickgroup]").forEach((b) => (b.onclick = () => {
-    for (const it of groups[Number(b.dataset.index)].items) {
-      if (b.dataset.pickgroup === "all") picker.selected.add(it.id); else picker.selected.delete(it.id);
+    const [scope, index] = String(b.dataset.index).split("-");
+    const groups = groupByExtension(pickerVisible().filter((it) => it.scope === scope));
+    for (const it of (groups[Number(index)] || { items: [] }).items) {
+      if (b.dataset.pickgroup === "all") picker.selected.add(pickerKey(it)); else picker.selected.delete(pickerKey(it));
     }
     changed();
   }));
@@ -551,17 +641,18 @@ document.querySelectorAll("[data-source-filter]").forEach((b) => (b.onclick = ()
   if (!picker) return;
   const f = b.dataset.sourceFilter;
   picker.filters = picker.filters.includes(f) ? picker.filters.filter((x) => x !== f) : [...picker.filters, f];
-  picker.selected = new Set(picker.items.filter((it) => picker.filters.includes(it.source)).map((it) => it.id));
+  picker.selected = new Set(picker.items.filter((it) => picker.filters.includes(it.source)).map((it) => pickerKey(it)));
   changed();
 }));
 $("pickerSearch").oninput = () => { if (!picker) return; picker.search = $("pickerSearch").value; changed(); };
-$("pickerAll").onclick = () => { if (!picker) return; pickerVisible().forEach((it) => picker.selected.add(it.id)); changed(); };
+$("pickerAll").onclick = () => { if (!picker) return; pickerVisible().forEach((it) => picker.selected.add(pickerKey(it))); changed(); };
 $("pickerNone").onclick = () => { if (!picker) return; picker.selected.clear(); changed(); };
 $("pickerCancel").onclick = () => { $("pickerCard").classList.add("hidden"); picker = null; };
-$("pickerRefresh").onclick = () => { if (picker) openPicker(picker.scope, true); };
+$("pickerRefresh").onclick = () => { if (picker) openPicker(picker.focus || "mixed", true); };
 $("pickerPlan").onclick = () => {
   if (!picker || !picker.selected.size) return;
-  plan({ kind: "test", scope: picker.scope, items: picker.items.filter((it) => picker.selected.has(it.id)).map((it) => it.id) });
+  const entries = picker.items.filter((it) => picker.selected.has(pickerKey(it))).map((it) => ({ scope: it.scope, id: it.id }));
+  plan({ kind: "test", entries });
 };
 
 async function retestLatest(dir) {
@@ -593,8 +684,13 @@ $("stopBtn").onclick = async () => { $("stopBtn").disabled = true; await api("/a
 function statusIcon(s) { return s === "passed" ? '<span class="ok">✔</span>' : s === "skipped" ? '<span class="muted">–</span>' : '<span class="bad">✘</span>'; }
 function renderProgress(d) {
   $("jobStatus").textContent = d.status;
-  $("progressList").innerHTML = (d.progress || []).map((c) => `<div class="case">${statusIcon(c.status)} <span>${esc(c.name)}</span> <span class="muted">${esc(c.status)}</span></div>`).join("") || '<div class="muted">Waiting for the first result…</div>';
-  $("thumbs").innerHTML = (d.screenshots || []).slice(-24).map((s) => `<a href="${fileUrl(s)}" target="_blank"><img src="${fileUrl(s)}" alt="screenshot"></a>`).join("");
+  const rows = d.progress || [];
+  const passed = rows.filter((c) => c.status === "passed").length;
+  const failed = rows.filter((c) => c.status === "failed").length;
+  const skipped = rows.filter((c) => c.status === "skipped").length;
+  $("progressStats").innerHTML = `<div class="stat"><span class="muted">Done</span><b>${rows.length}</b></div><div class="stat"><span class="muted">Passed</span><b class="ok">${passed}</b></div><div class="stat"><span class="muted">Failed</span><b class="bad">${failed}</b></div><div class="stat"><span class="muted">Skipped</span><b>${skipped}</b></div>`;
+  $("progressList").innerHTML = rows.map((c) => `<div class="case">${statusIcon(c.status)} <span>${esc(c.name)}</span> <span class="muted">${esc(c.status)}</span></div>`).join("") || '<div class="muted">Waiting for the first result…</div>';
+  $("thumbs").innerHTML = (d.screenshots || []).slice(-24).map((s) => `<img src="${fileUrl(s)}" alt="screenshot">`).join("");
   if (d.error) $("runError").textContent = d.error;
   if (["done", "failed", "stopped"].includes(d.status)) {
     $("stopBtn").disabled = true;
@@ -657,9 +753,12 @@ async function openReport(dir) {
   } else if (d.results) {
     const s = d.summary || {};
     if (r.data.coverage) { const c = r.data.coverage; html += `<div style="padding:10px 14px;border-radius:8px;margin:8px 0;${c.limited ? "background:#fff3cd;border:1px solid #e0b400;color:#5c4400" : "background:var(--soft)"}"><b>${esc(c.message)}</b><div>${c.groups.map((g) => esc(g.group + ": " + g.tested + "/" + g.possible)).join(" · ")}</div></div>`; }
-    html += `<h2>${esc(d.instruction)}</h2><p>${s.passed}/${s.total} passed, ${s.failed} failed, ${s.skipped} skipped · TYPO3 ${esc(d.typo3Version)} · ${esc(d.baseUrl)}</p><table><thead><tr><th>Case</th><th>Status</th><th>Details</th><th>Screenshots</th></tr></thead><tbody>`;
+    html += `<h2>${esc(d.instruction)}</h2>
+      <div class="stats"><div class="stat"><span class="muted">Passed</span><b class="ok">${s.passed || 0}</b></div><div class="stat"><span class="muted">Failed</span><b class="bad">${s.failed || 0}</b></div><div class="stat"><span class="muted">Skipped</span><b>${s.skipped || 0}</b></div><div class="stat"><span class="muted">TYPO3</span><b>${esc(d.typo3Version)}</b></div></div>
+      <div class="actions" style="margin-top:0"><button type="button" data-status-filter="all" class="on">All</button><button type="button" data-status-filter="passed">Passed</button><button type="button" data-status-filter="failed">Failed</button><button type="button" data-status-filter="skipped">Skipped</button></div>
+      <table><thead><tr><th>Case</th><th>Status</th><th>Details</th><th>Screenshots</th></tr></thead><tbody>`;
     for (const c of d.results) {
-      html += `<tr><td>${esc(c.name)}</td><td>${statusIcon(c.status)} ${esc(c.status)}</td><td>${esc(c.details)}</td><td class="thumbs">${(c.screenshots || []).map((x) => `<a href="${fileUrl(x)}" target="_blank"><img src="${fileUrl(x)}"></a>`).join("")}</td></tr>`;
+      html += `<tr class="case-row" data-status="${esc(c.status)}"><td>${esc(c.name)}</td><td>${statusIcon(c.status)} ${esc(c.status)}</td><td>${esc(c.details)}</td><td class="thumbs">${(c.screenshots || []).map((x) => `<img src="${fileUrl(x)}" alt="">`).join("")}</td></tr>`;
     }
     html += "</tbody></table>";
   } else {
@@ -670,6 +769,10 @@ async function openReport(dir) {
   $("reportDetail").classList.remove("hidden");
   $("reportListCard").classList.add("hidden");
   $("backReports").onclick = loadReports;
+  $("reportDetail").querySelectorAll("[data-status-filter]").forEach((b) => (b.onclick = () => {
+    $("reportDetail").querySelectorAll("[data-status-filter]").forEach((x) => x.classList.toggle("on", x === b));
+    $("reportDetail").querySelectorAll(".case-row").forEach((row) => { row.style.display = b.dataset.statusFilter === "all" || row.dataset.status === b.dataset.statusFilter ? "" : "none"; });
+  }));
   if ($("retestThis")) $("retestThis").onclick = () => retestLatest(dir);
   $("summaryBtn").onclick = async () => {
     $("summaryBtn").disabled = true; $("summaryLinks").textContent = "Creating summary…";
@@ -680,26 +783,38 @@ async function openReport(dir) {
 }
 
 // ---------- Discovery ----------
+let discoveryCache = null;
 async function loadDiscovery(refresh) {
+  if (!refresh && discoveryCache) { renderDiscovery(discoveryCache.discovery, discoveryCache.updatedAt); return; }
   $("discInfo").textContent = refresh ? "Discovering…" : "Loading…";
   const r = await api("/api/discovery" + (refresh ? "?refresh=1" : ""));
   if (r.status !== 200) { $("discInfo").textContent = (r.data.errors || ["Discovery failed"]).join(" "); return; }
-  const d = r.data.discovery;
-  $("discInfo").textContent = `TYPO3 ${d.typo3Version || ""} · updated ${fmtDate(r.data.updatedAt)} · click an item to test it`;
+  discoveryCache = r.data;
+  renderDiscovery(r.data.discovery, r.data.updatedAt);
+}
+function renderDiscovery(d, updatedAt) {
+  $("discInfo").textContent = `TYPO3 ${d.typo3Version || ""} · updated ${fmtDate(updatedAt)} · click an item to test it`;
+  const q = ($("discSearch").value || "").trim().toLowerCase();
+  const match = (text) => !q || String(text).toLowerCase().includes(q);
   const hidden = new Set(((d.availability && (d.availability.hiddenCTypes || d.availability.hidden)) || []).map((x) => (typeof x === "string" ? x : x.ctype)));
-  const group = (title, items, label, instruction) => `<h3>${title} (${items.length})</h3><div class="chips">` + items.map((it) => `<button class="chip" data-instr="${esc(instruction(it))}">${esc(label(it))} ${it.source ? sourceTag(it.source) : ""}${hidden.has(it.ctype) ? ' <span class="warn">hidden</span>' : ""}</button>`).join("") + "</div>";
+  const group = (title, items, label, instruction) => {
+    const shown = items.filter((it) => match(label(it) + " " + (it.extension || "")));
+    return `<div class="section-title"><h3>${title}</h3><span class="muted">${shown.length}/${items.length}</span></div><div class="chips">` + (shown.map((it) => `<button class="chip" data-instr="${esc(instruction(it))}">${esc(label(it))} ${it.source ? sourceTag(it.source) : ""}${hidden.has(it.ctype) ? ' <span class="warn">hidden</span>' : ""}</button>`).join("") || '<span class="muted">No matching items.</span>') + "</div>";
+  };
   let html = "";
   html += group("Content elements", d.contentElements || [], (c) => `${c.label || c.ctype} (${c.ctype})`, (c) => `test ${c.ctype} content element`);
   html += group("Plugins", d.plugins || [], (c) => `${c.label || c.identifier} (${c.identifier})`, (c) => `test plugin ${c.identifier}`);
   html += group("Record tables", d.recordTables || [], (c) => `${c.label || c.table} (${c.table})`, (c) => `test ${c.table} records`);
   html += group("Backend modules", d.modules || [], (c) => c.title || c.identifier, (c) => `test module ${c.identifier}`);
-  html += `<h3>Extensions (${(d.extensions || []).length})</h3><div class="chips">` + (d.extensions || []).map((e) => `<span class="chip" style="cursor:default">${esc(e.key)}${e.version ? " " + esc(e.version) : ""} ${e.source ? sourceTag(e.source) : ""}</span>`).join("") + "</div>";
-  const hid = Array.from(hidden);
-  html += `<h3>Hidden on the QA page (${hid.length})</h3><div class="chips">` + (hid.map((h) => `<span class="chip" style="cursor:default">${esc(h)}</span>`).join("") || '<span class="muted">None</span>') + "</div>";
+  const extensions = (d.extensions || []).filter((e) => match((e.key || "") + " " + (e.version || "")));
+  html += `<div class="section-title"><h3>Extensions</h3><span class="muted">${extensions.length}/${(d.extensions || []).length}</span></div><div class="chips">` + (extensions.map((e) => `<span class="chip" style="cursor:default">${esc(e.key)}${e.version ? " " + esc(e.version) : ""} ${e.source ? sourceTag(e.source) : ""}</span>`).join("") || '<span class="muted">No matching items.</span>') + "</div>";
+  const hid = Array.from(hidden).filter((h) => match(h));
+  html += `<div class="section-title"><h3>Hidden on the QA page</h3><span class="muted">${hid.length}/${hidden.size}</span></div><div class="chips">` + (hid.map((h) => `<span class="chip" style="cursor:default">${esc(h)}</span>`).join("") || '<span class="muted">None</span>') + "</div>";
   $("discBody").innerHTML = html;
   $("discBody").querySelectorAll("[data-instr]").forEach((b) => (b.onclick = () => { show("run"); $("instruction").value = b.dataset.instr; plan({ kind: "test", instruction: b.dataset.instr }); }));
 }
 $("refreshDiscovery").onclick = () => loadDiscovery(true);
+$("discSearch").oninput = () => loadDiscovery(false);
 
 (async () => {
   await loadProjects();

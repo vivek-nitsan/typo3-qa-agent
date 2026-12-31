@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.3.0
+
+- DCE content types (`dce_*`) are clicked in the TYPO3 14 New Content Element wizard. The runner opens the main content column, switches to the DCE category, and matches wizard ids such as `dce_dce_dceuid18`. The edit-form fallback checks the saved CType, fills required DCE fields, and reports the FormEngine error.
+- Named CType and list_type keys from discovery are planned first. `test dce_dceuid18, dce_idsforimport and dce_dceuid13 plugins` plans exactly those three plugins.
+- If the QA page disappears mid-run, the runner recreates it and continues.
+- The dashboard Run picker can tick Content elements, Plugins and Records together and plan/run them in one go.
+- Faster runs: one logged-in browser context, selector waits, discovery.json reused when under 10 minutes old, and `QA_WORKERS` (default 3) with each worker on its own sub-page.
+- Settings > AI: None, Cursor or Grok. Cursor uses `CURSOR_API_KEY` and `cursor-agent`. Failed cases include a short likely cause and fix. Saving settings keeps stored secret keys.
+- Record saves wait for the FormEngine POST, so tables such as News Tag are no longer reported as unsaved.
+- A TYPO3 14 race while reading `settings.php` (`getLocalConfiguration()` returned int) is retried once, so parallel workers do not fail a case on that transient backend error.
+- Dashboard and HTML reports use a clearer layout: live progress counts, picker selection chips, discovery search, report status filters, and screenshot preview.
+- README, advanced docs and the skill describe the dashboard, optional Cursor/Grok keys, mixed runs and the PHP helper. `qa-agent --version` reports 2.3.0. CLI hints no longer tell users to install the companion extension.
+
 ## 2.2.2
 
 - The PHP helper no longer fails on PHP 8.5 deprecation notices (TYPO3 Development context). Cleanup works on TYPO3 v14 (no DataHandler::$deleteTree).

@@ -17,6 +17,8 @@ export interface JobRequest {
   scope?: string;
   /** Items ticked in the dashboard picker. */
   items?: string[];
+  /** Mixed picker: items from Content elements, Plugins and Records together. */
+  entries?: { scope: string; id: string }[];
   compareMode?: "staging-live" | "upgrade";
   retestDir?: string;
   codePath?: string;
@@ -211,13 +213,20 @@ export async function prepareJob(req: JobRequest): Promise<Job> {
   mkdirSync(work, { recursive: true });
   const discoveryFile = join(work, "discovery.json");
   const planFile = join(work, "plan.json");
-  const selected = Array.isArray(req.items);
+  const mixed = Array.isArray(req.entries);
+  const selected = mixed || Array.isArray(req.items);
   const cached = join(projectDir, ".qa-agent", "discovery.json");
   let code = 0;
   if (selected) {
-    if (!req.items!.length) throw new Error("Select at least one item.");
-    if (!["content_elements", "plugins", "records"].includes(req.scope ?? "")) throw new Error("Unknown group.");
-    if (!existsSync(cached)) code = await runCli(job, ["discover", "--out", cached]);
+    if (mixed) {
+      if (!req.entries!.length) throw new Error("Select at least one item.");
+      if (req.entries!.some((e) => !e || !["content_elements", "plugins", "records"].includes(e.scope) || !e.id)) throw new Error("Unknown group.");
+    } else {
+      if (!req.items!.length) throw new Error("Select at least one item.");
+      if (!["content_elements", "plugins", "records"].includes(req.scope ?? "")) throw new Error("Unknown group.");
+    }
+    const stale = !existsSync(cached) || Date.now() - statSync(cached).mtimeMs > 10 * 60 * 1000;
+    if (stale) code = await runCli(job, ["discover", "--out", cached]);
     if (code === 0 && existsSync(cached)) writeFileSync(discoveryFile, readFileSync(cached));
   } else {
     code = await runCli(job, ["discover", "--out", discoveryFile]);
@@ -229,16 +238,18 @@ export async function prepareJob(req: JobRequest): Promise<Job> {
   }
   const initial = instructionFor(req, env);
   const all = initial.all;
-  const instruction = selected
-    ? ({ content_elements: "Content elements", plugins: "Plugins", records: "Records" } as Record<string, string>)[req.scope ?? ""] + ": selected " + (req.items ?? []).length + " item(s)"
-    : initial.instruction;
+  const instruction = mixed
+    ? "Selected " + req.entries!.length + " item(s)"
+    : selected
+      ? ({ content_elements: "Content elements", plugins: "Plugins", records: "Records" } as Record<string, string>)[req.scope ?? ""] + ": selected " + (req.items ?? []).length + " item(s)"
+      : initial.instruction;
   job.instruction = instruction;
   const planArgs = ["plan", "-d", discoveryFile, "-i", instruction, "-o", planFile];
   if (all) planArgs.push("--all");
   if (env.QA_MAX_CASES) planArgs.push("--max-cases", env.QA_MAX_CASES);
   if (selected) {
     const selectionFile = join(work, "selection.json");
-    writeFileSync(selectionFile, JSON.stringify({ scope: req.scope, items: req.items }), "utf8");
+    writeFileSync(selectionFile, JSON.stringify(mixed ? { entries: req.entries } : { scope: req.scope, items: req.items }), "utf8");
     planArgs.push("--selection", selectionFile);
   }
   code = await runCli(job, planArgs);

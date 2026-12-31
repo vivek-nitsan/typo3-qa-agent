@@ -153,6 +153,35 @@ export async function startUiServer(options: UiServerOptions) {
         if (body.extra && typeof body.extra === "object") saveExtraSettings(target, body.extra as Record<string, unknown>);
         return json(res, 200, { ok: true, path, warnings: v.warnings });
       }
+      if (p === "/api/test-ai" && req.method === "POST") {
+        const body = await readBody(req);
+        const target = typeof body.projectDir === "string" && body.projectDir ? resolve(body.projectDir) : project;
+        if (!target) return json(res, 400, { errors: ["Add a project first."] });
+        const extra = (body.extra && typeof body.extra === "object" ? body.extra : {}) as Record<string, unknown>;
+        const stored = loadExtraSettings(target);
+        const provider = String(extra.aiProvider || stored.aiProvider || "rules");
+        if (provider === "rules" || provider === "none") return json(res, 200, { ok: true, detail: "Built-in rules do not need an API key." });
+        if (provider === "cursor" || provider === "auto") {
+          const { testCursorCli } = await import("../ai/cursor-cli.js");
+          const posted = typeof extra.cursorApiKey === "string" ? extra.cursorApiKey.trim() : "";
+          const env = (await import("../setup/settings.js")).parseEnvFile((await import("../setup/settings.js")).envFileFor(target));
+          const result = testCursorCli({ apiKey: posted || env.CURSOR_API_KEY || "" });
+          if (result.ok || provider === "cursor") return json(res, 200, result);
+        }
+        if (provider === "grok" || provider === "auto") {
+          const posted = typeof extra.xaiApiKey === "string" ? extra.xaiApiKey.trim() : "";
+          const env = (await import("../setup/settings.js")).parseEnvFile((await import("../setup/settings.js")).envFileFor(target));
+          const key = posted || env.XAI_API_KEY || env.QA_AI_API_KEY || "";
+          if (!key) return json(res, 200, { ok: false, detail: "No Grok API key is saved." });
+          try {
+            const r = await fetch("https://api.x.ai/v1/models", { headers: { Authorization: "Bearer " + key } });
+            return json(res, 200, { ok: r.ok, detail: r.ok ? "Grok API key works." : "Grok API returned HTTP " + r.status + "." });
+          } catch (err) {
+            return json(res, 200, { ok: false, detail: err instanceof Error ? err.message : String(err) });
+          }
+        }
+        return json(res, 200, { ok: false, detail: "Unknown AI provider." });
+      }
       if (p === "/api/test" && req.method === "POST") {
         const body = await readBody(req);
         const target = typeof body.projectDir === "string" && body.projectDir ? resolve(body.projectDir) : project;
@@ -169,7 +198,7 @@ export async function startUiServer(options: UiServerOptions) {
         if (req.method === "POST") {
           const body = await readBody(req);
           const scope = String(body.scope ?? "");
-          if (!["content_elements", "plugins", "records"].includes(scope)) return json(res, 400, { errors: ["Unknown group."] });
+          if (!["content_elements", "plugins", "records", "mixed"].includes(scope)) return json(res, 400, { errors: ["Unknown group."] });
           const strings = (v: unknown) => Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
           saved[scope] = { filters: strings(body.filters), selected: strings(body.selected), search: typeof body.search === "string" ? body.search : "" };
           const fs = await import("node:fs");
@@ -264,9 +293,11 @@ export async function startUiServer(options: UiServerOptions) {
         let refresh = url.searchParams.get("refresh") === "1";
         if (!refresh && existsSync(file)) {
           try {
+            const ageMs = Date.now() - statSync(file).mtimeMs;
             const cached = JSON.parse(readFileSync(file, "utf8"));
             const items = [...(cached.contentElements ?? []), ...(cached.plugins ?? [])];
-            if (items.length && !items.some((x: { extension?: string }) => x.extension)) refresh = true;
+            if (ageMs > 10 * 60 * 1000) refresh = true;
+            else if (items.length && !items.some((x: { extension?: string }) => x.extension)) refresh = true;
           } catch { refresh = true; }
         }
         if (refresh || !existsSync(file)) {

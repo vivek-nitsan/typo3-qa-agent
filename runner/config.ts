@@ -36,6 +36,8 @@ export interface QaConfig {
   aiApiKey: string;
   aiModel: string;
   cursorCliBin: string;
+  cursorApiKey: string;
+  workers: number;
   headless: boolean;
   outputDir: string;
   dryRun: boolean;
@@ -83,6 +85,8 @@ export function loadConfig(overrides: Partial<QaConfig> = {}): QaConfig {
     aiApiKey,
     aiModel,
     cursorCliBin: overrides.cursorCliBin ?? process.env.QA_CURSOR_CLI_BIN ?? "cursor-agent",
+    cursorApiKey: overrides.cursorApiKey ?? process.env.CURSOR_API_KEY ?? "",
+    workers: Math.max(1, Math.min(8, Math.floor(Number(overrides.workers ?? process.env.QA_WORKERS ?? 3) || 3))),
     headless: overrides.headless ?? (process.env.QA_HEADLESS ?? "true").toLowerCase() !== "false",
     outputDir: resolve(overrides.outputDir ?? process.env.QA_OUTPUT_DIR ?? "qa-reports"),
     dryRun: overrides.dryRun ?? (process.env.QA_DRY_RUN ?? "false").toLowerCase() === "true",

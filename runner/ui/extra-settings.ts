@@ -15,6 +15,7 @@ export const EXTRA_KEYS = {
   clientLanguage: "QA_CLIENT_LANGUAGE",
   aiProvider: "QA_AI_PROVIDER",
   xaiApiKey: "XAI_API_KEY",
+  cursorApiKey: "CURSOR_API_KEY",
   keepUser: "QA_KEEP_USER",
   oldProject: "QA_OLD_PROJECT_DIR",
   newProject: "QA_NEW_PROJECT_DIR",
@@ -22,19 +23,21 @@ export const EXTRA_KEYS = {
 
 export type ExtraSettings = Record<keyof typeof EXTRA_KEYS, string>;
 
-export function loadExtraSettings(projectDir: string): ExtraSettings & { editorPasswordSet: boolean; xaiApiKeySet: boolean } {
+export function loadExtraSettings(projectDir: string): ExtraSettings & { editorPasswordSet: boolean; xaiApiKeySet: boolean; cursorApiKeySet: boolean } {
   const env = parseEnvFile(envFileFor(projectDir));
   const out = {} as ExtraSettings;
   for (const [k, envKey] of Object.entries(EXTRA_KEYS)) out[k as keyof typeof EXTRA_KEYS] = env[envKey] ?? "";
   const editorPasswordSet = Boolean(out.editorPassword);
   const xaiApiKeySet = Boolean(out.xaiApiKey);
+  const cursorApiKeySet = Boolean(out.cursorApiKey);
   out.editorPassword = "";
   out.xaiApiKey = "";
+  out.cursorApiKey = "";
   if (!out.a11y) out.a11y = "warn";
   if (!out.role) out.role = "admin";
   if (!out.aiProvider) out.aiProvider = "rules";
   if (!out.clientLanguage) out.clientLanguage = "en";
-  return { ...out, editorPasswordSet, xaiApiKeySet };
+  return { ...out, editorPasswordSet, xaiApiKeySet, cursorApiKeySet };
 }
 
 export function saveExtraSettings(projectDir: string, body: Record<string, unknown>): void {
@@ -43,7 +46,7 @@ export function saveExtraSettings(projectDir: string, body: Record<string, unkno
     const v = body[k];
     if (typeof v !== "string") continue;
     // Empty secret fields keep the stored secret.
-    if ((k === "editorPassword" || k === "xaiApiKey") && v === "") continue;
+    if ((k === "editorPassword" || k === "xaiApiKey" || k === "cursorApiKey") && v === "") continue;
     values[envKey] = v.trim();
   }
   if (Object.keys(values).length > 0) writeEnvValues(envFileFor(projectDir), values);
