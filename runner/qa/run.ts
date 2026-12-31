@@ -211,6 +211,16 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
           const modRes = await adapter.openBackendModule(bePage, tc.moduleIdentifier);
           phpErrors = modRes.phpErrors;
 
+          // Accessibility audit of key backend modules (non-blocking).
+          if (modRes.opened && ["dashboard", "web_layout", "web_list", "records"].includes(tc.moduleIdentifier)) {
+            try {
+              const audit = await runAxeAudit(bePage, `${config.baseUrl}/typo3 (module ${tc.moduleIdentifier})`);
+              a11yResults.push(audit);
+            } catch {
+              // Non-blocking
+            }
+          }
+
           if (!modRes.opened || phpErrors.length > 0) {
             status = "failed";
             const shot = join(shotsDir, `${tc.id}-module-fail.png`);
@@ -494,11 +504,11 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
         await fePage.goto(qaPageUrl, { waitUntil: "networkidle", timeout: 20000 });
         const audit = await runAxeAudit(fePage, qaPageUrl);
         a11yResults.push(audit);
-        const severe = audit.byImpact.critical + audit.byImpact.serious;
+        const severe = a11yResults.reduce((n, a) => n + a.byImpact.critical + a.byImpact.serious, 0);
         if (severe > 0) {
           allIssues.push({
             severity: options.a11yStrict ? "high" : "low",
-            title: `Accessibility (axe-core): ${audit.byImpact.critical} critical, ${audit.byImpact.serious} serious violation(s)`,
+            title: `Accessibility (axe-core): ${a11yResults.reduce((n, a) => n + a.byImpact.critical, 0)} critical, ${a11yResults.reduce((n, a) => n + a.byImpact.serious, 0)} serious violation(s) across ${a11yResults.length} audited page(s)`,
             expected: "0 critical/serious axe-core accessibility violations.",
             actual: audit.violations
               .filter((v) => v.impact === "critical" || v.impact === "serious")

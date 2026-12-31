@@ -129,7 +129,11 @@ export function runCodeCheck(options: CodeCheckOptions): CodeCheckResult {
     const uProc = runSuite("unit");
     const mProc = runSuite("mutation");
     const pOut = (pProc.stdout + "\n" + pProc.stderr).trim();
-    const uOut = (uProc.stdout + "\n" + uProc.stderr).trim();
+    const uOut = (uProc.stdout + "\n" + uProc.stderr).replace(/\u001b\[[0-9;]*m/g, "").trim();
+    const uTests = Number(uOut.match(/Tests:\s*(\d+)/)?.[1] ?? uOut.match(/OK \((\d+) tests?/)?.[1] ?? 0);
+    const uAssertions = Number(uOut.match(/Assertions:\s*(\d+)/)?.[1] ?? uOut.match(/(\d+) assertions?\)/)?.[1] ?? 0);
+    const uFailed = Number(uOut.match(/Failures:\s*(\d+)/)?.[1] ?? 0) + Number(uOut.match(/Errors:\s*(\d+)/)?.[1] ?? 0);
+    const uPassed = uFailed === 0 && (uProc.status === 0 || /\bOK\b/.test(uOut));
     const mOut = (mProc.stdout + "\n" + mProc.stderr).trim();
     const msiMatch = mOut.match(/Mutation Score Indicator \(MSI\):\s*(\d+(?:\.\d+)?)%/i);
     const covMatch = mOut.match(/Covered Code MSI:\s*(\d+(?:\.\d+)?)%/i);
@@ -147,10 +151,10 @@ export function runCodeCheck(options: CodeCheckOptions): CodeCheckResult {
         messages: pProc.status === 0 ? [] : [pOut.slice(-400)],
       },
       phpunit: {
-        status: uProc.status === 0 ? "passed" : "failed",
-        tests: 0,
-        assertions: 0,
-        failures: uProc.status === 0 ? 0 : 1,
+        status: uPassed ? "passed" : "failed",
+        tests: uTests,
+        assertions: uAssertions,
+        failures: uFailed || (uPassed ? 0 : 1),
         summary: uOut.split("\n").slice(-5).join(" | ").slice(0, 300),
       },
       infection: {
@@ -241,14 +245,19 @@ export function runCodeCheck(options: CodeCheckOptions): CodeCheckResult {
   const phpunitBin = findVendorBin(extPath, "phpunit");
   const hasTests = existsSync(unitTestsDir);
   if (!phpunitBin) {
+    const noTestSetup = !existsSync(testsDir) && !hasRunTestsSh;
     phpunitRes = {
       status: "skipped",
       tests: 0,
       assertions: 0,
       failures: 0,
       summary: "",
-      reason: "PHPUnit binary not found in vendor/bin or PATH.",
-      installHint: "composer require --dev phpunit/phpunit",
+      reason: noTestSetup
+        ? `No tests found in ${extPath} (no Tests/ directory or Build/Scripts/runTests.sh), and PHPUnit is not installed.`
+        : "PHPUnit binary not found in vendor/bin or PATH.",
+      installHint: noTestSetup
+        ? "Bootstrap tests with the typo3-testing skill's scripts/setup-testing.sh (install via: npx qa-agent doctor --with-testing-skill), or rerun with --bootstrap-tests."
+        : "composer require --dev phpunit/phpunit",
     };
   } else if (!hasTests) {
     phpunitRes = {
