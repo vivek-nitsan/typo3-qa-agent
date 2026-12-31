@@ -28,6 +28,14 @@ final class DiscoverCommand extends Command
         'shortcut', 'list', 'div', 'html',
     ];
 
+    private const EXCLUDED_RECORD_TABLES = [
+        'pages', 'tt_content', 'fe_sessions', 'fe_users', 'fe_groups',
+    ];
+
+    private const ALLOWED_SYS_TABLES = [
+        'sys_category',
+    ];
+
     public function __construct(
         private readonly ?ModuleRegistry $moduleRegistry = null,
     ) {
@@ -37,7 +45,7 @@ final class DiscoverCommand extends Command
     protected function configure(): void
     {
         $this
-            ->setDescription('Discover TYPO3 version, sites, CTypes, plugins, FlexForms, extensions, modules, and optional BE user permissions')
+            ->setDescription('Discover TYPO3 version, sites, CTypes, plugins, FlexForms, TCA record tables, extensions, modules, and optional BE user permissions')
             ->addOption('json', null, InputOption::VALUE_NONE, 'Output result as JSON (default)')
             ->addOption('user', 'u', InputOption::VALUE_OPTIONAL, 'Backend username to inspect permissions for');
     }
@@ -71,7 +79,7 @@ final class DiscoverCommand extends Command
         };
 
         $data = [
-            'schemaVersion' => '1.0',
+            'schemaVersion' => '1.1',
             'discoveredAt' => gmdate('c'),
             'typo3Version' => $version->getVersion(),
             'majorVersion' => $version->getMajorVersion(),
@@ -81,6 +89,7 @@ final class DiscoverCommand extends Command
             'sites' => $this->discoverSites(),
             'contentElements' => $this->discoverContentElements($translate),
             'plugins' => $this->discoverPlugins($translate),
+            'recordTables' => $this->discoverRecordTables($translate),
             'extensions' => $this->discoverExtensions(),
             'modules' => $this->discoverModules($translate),
             'userPermissions' => null,
@@ -244,14 +253,113 @@ final class DiscoverCommand extends Command
     }
 
     /**
-     * Resolves FlexForm data structure pointer for a CType across TYPO3 12, 13, and 14.
-     * In TYPO3 14, FlexForm ds moved to types[$ctype]['columnsOverrides']['pi_flexform']['config']['ds'].
+     * Discovers all non-system TCA record tables (custom tx_* tables, tt_address, tx_news_domain_model_*, sys_category, etc.).
      *
+     * @param callable(?string): string $translate
+     * @return array<int, array<string, mixed>>
+     */
+    private function discoverRecordTables(callable $translate): array
+    {
+        $allTca = $GLOBALS['TCA'] ?? [];
+        $tables = [];
+
+        foreach ($allTca as $tableName => $tca) {
+            if (!is_string($tableName) || !is_array($tca)) {
+                continue;
+            }
+            if (!$this->isTestableRecordTable($tableName, $tca)) {
+                continue;
+            }
+
+            $ctrl = is_array($tca['ctrl'] ?? null) ? $tca['ctrl'] : [];
+            $columns = is_array($tca['columns'] ?? null) ? $tca['columns'] : [];
+            $types = is_array($tca['types'] ?? null) ? $tca['types'] : [];
+            $palettes = is_array($tca['palettes'] ?? null) ? $tca['palettes'] : [];
+
+            // Pick default type (usually '0' or '1' or first key)
+            $defaultTypeKey = isset($types['0']) ? '0' : (isset($types['1']) ? '1' : (string)array_key_first($types));
+            $typeConfig = is_array($types[$defaultTypeKey] ?? null) ? $types[$defaultTypeKey] : [];
+            $showitem = (string)($typeConfig['showitem'] ?? '');
+            $overrides = is_array($typeConfig['columnsOverrides'] ?? null) ? $typeConfig['columnsOverrides'] : [];
+
+            $fieldNames = $this->parseShowitemFields($showitem, $palettes);
+            if ($fieldNames === []) {
+                $fieldNames = array_keys($columns);
+            }
+
+            $fields = [];
+            foreach ($fieldNames as $fieldName) {
+                if (!isset($columns[$fieldName]) || !is_array($columns[$fieldName])) {
+                    continue;
+                }
+                $col = $columns[$fieldName];
+                if (isset($overrides[$fieldName]) && is_array($overrides[$fieldName])) {
+                    $col = array_replace_recursive($col, $overrides[$fieldName]);
+                }
+                $fields[] = $this->summarizeField($fieldName, $col, $translate);
+            }
+
+            $ignorePageType = (bool)($ctrl['security']['ignorePageTypeRestriction'] ?? false);
+            $rootLevel = (int)($ctrl['rootLevel'] ?? 0);
+            $hiddenField = isset($ctrl['enablecolumns']['disabled']) ? (string)$ctrl['enablecolumns']['disabled'] : null;
+
+            $tables[] = [
+                'table' => $tableName,
+                'title' => $translate((string)($ctrl['title'] ?? $tableName)),
+                'isCustom' => str_starts_with($tableName, 'tx_') || $tableName === 'tt_address',
+                'ctrl' => [
+                    'label' => (string)($ctrl['label'] ?? 'uid'),
+                    'labelAlt' => isset($ctrl['label_alt']) ? (string)$ctrl['label_alt'] : null,
+                    'type' => isset($ctrl['type']) ? (string)$ctrl['type'] : null,
+                    'hiddenField' => $hiddenField,
+                    'deleteField' => isset($ctrl['delete']) ? (string)$ctrl['delete'] : null,
+                    'sortby' => isset($ctrl['sortby']) ? (string)$ctrl['sortby'] : null,
+                    'rootLevel' => $rootLevel,
+                    'hideTable' => (bool)($ctrl['hideTable'] ?? false),
+                    'ignorePageTypeRestriction' => $ignorePageType,
+                ],
+                'storage' => $rootLevel === 1 ? 'root' : ($ignorePageType ? 'any_page_or_folder' : 'sysfolder'),
+                'typeKeys' => array_map('strval', array_keys($types)),
+                'fields' => $fields,
+            ];
+        }
+
+        usort($tables, static fn(array $a, array $b): int => strcmp((string)$a['table'], (string)$b['table']));
+        return $tables;
+    }
+
+    /**
+     * @param array<string, mixed> $tca
+     */
+    private function isTestableRecordTable(string $tableName, array $tca): bool
+    {
+        if (in_array($tableName, self::EXCLUDED_RECORD_TABLES, true)) {
+            return false;
+        }
+        $ctrl = is_array($tca['ctrl'] ?? null) ? $tca['ctrl'] : [];
+        if ((bool)($ctrl['hideTable'] ?? false) || (bool)($ctrl['readOnly'] ?? false)) {
+            return false;
+        }
+        if (str_starts_with($tableName, 'be_') || str_starts_with($tableName, 'cache_') || str_starts_with($tableName, 'cf_') || str_starts_with($tableName, 'index_')) {
+            return false;
+        }
+        if (str_starts_with($tableName, 'sys_') && !in_array($tableName, self::ALLOWED_SYS_TABLES, true)) {
+            return false;
+        }
+        if (str_starts_with($tableName, 'tx_impexp_') || str_starts_with($tableName, 'tx_rtehtmlarea_')) {
+            return false;
+        }
+        if (!isset($tca['columns']) || !is_array($tca['columns']) || $tca['columns'] === []) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
      * @param array<string, mixed> $tca
      */
     private function resolveFlexFormDsForCType(string $ctype, array $tca): ?string
     {
-        // TYPO3 14 style: types[$ctype]['columnsOverrides']['pi_flexform']['config']['ds']
         $overrideDs = $tca['types'][$ctype]['columnsOverrides']['pi_flexform']['config']['ds'] ?? null;
         if (is_string($overrideDs) && $overrideDs !== '') {
             return $overrideDs;
@@ -263,7 +371,6 @@ final class DiscoverCommand extends Command
             }
         }
 
-        // TYPO3 12 / 13 style: columns['pi_flexform']['config']['ds']['*,' . $ctype]
         $globalDs = $tca['columns']['pi_flexform']['config']['ds'] ?? [];
         if (is_array($globalDs)) {
             $candidate = $globalDs['*,' . $ctype] ?? $globalDs[$ctype] ?? null;
@@ -356,6 +463,8 @@ final class DiscoverCommand extends Command
             'maxitems' => $config['maxitems'] ?? null,
             'default' => $config['default'] ?? null,
             'enableRichtext' => (bool)($config['enableRichtext'] ?? false),
+            'foreignTable' => isset($config['foreign_table']) ? (string)$config['foreign_table'] : null,
+            'allowed' => isset($config['allowed']) ? (string)$config['allowed'] : null,
             'items' => $items,
         ];
     }

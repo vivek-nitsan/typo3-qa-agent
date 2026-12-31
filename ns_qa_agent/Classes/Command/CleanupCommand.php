@@ -20,8 +20,9 @@ final class CleanupCommand extends Command
     protected function configure(): void
     {
         $this
-            ->setDescription('Delete only TYPO3 records tagged with [QA-AGENT <runId>]')
+            ->setDescription('Delete only TYPO3 records across all TCA tables tagged with [QA-AGENT <runId>] or tracked in a run manifest')
             ->addOption('run-id', 'r', InputOption::VALUE_REQUIRED, 'QA run ID to clean up')
+            ->addOption('manifest', 'm', InputOption::VALUE_OPTIONAL, 'Path to qa-manifest.json listing created {table, uid} records')
             ->addOption('dry-run', null, InputOption::VALUE_NONE, 'List matching records without deleting')
             ->addOption('hard', null, InputOption::VALUE_NONE, 'Also remove soft-deleted rows from DB after DataHandler delete')
             ->addOption('json', null, InputOption::VALUE_NONE, 'Output JSON (default)');
@@ -48,43 +49,113 @@ final class CleanupCommand extends Command
 
         $dryRun = (bool)$input->getOption('dry-run');
         $hard = (bool)$input->getOption('hard');
+        $manifestPath = (string)($input->getOption('manifest') ?? '');
         $tag = '[QA-AGENT ' . $runId . ']';
         $likePattern = '%' . $tag . '%';
 
         $pool = GeneralUtility::makeInstance(ConnectionPool::class);
 
-        // Find tagged pages
+        /** @var array<string, array<int, true>> $targetsByTable */
+        $targetsByTable = [];
+
+        // 1. Load records explicitly tracked in run manifest (if supplied)
+        if ($manifestPath !== '' && is_file($manifestPath)) {
+            $manifest = json_decode((string)file_get_contents($manifestPath), true);
+            if (is_array($manifest) && ($manifest['runId'] ?? '') === $runId && is_array($manifest['records'] ?? null)) {
+                foreach ($manifest['records'] as $entry) {
+                    $tbl = (string)($entry['table'] ?? '');
+                    $uid = (int)($entry['uid'] ?? 0);
+                    if ($tbl !== '' && $uid > 0 && isset($GLOBALS['TCA'][$tbl])) {
+                        $targetsByTable[$tbl][$uid] = true;
+                    }
+                }
+            }
+        }
+
+        // 2. Find tagged pages & sysfolders
         $pageQb = $pool->getQueryBuilderForTable('pages');
         $pageQb->getRestrictions()->removeAll();
         $pageRows = $pageQb
-            ->select('uid', 'title', 'deleted')
+            ->select('uid')
             ->from('pages')
-            ->where(
-                $pageQb->expr()->like('title', $pageQb->createNamedParameter($likePattern, ParameterType::STRING))
-            )
+            ->where($pageQb->expr()->like('title', $pageQb->createNamedParameter($likePattern, ParameterType::STRING)))
             ->executeQuery()
             ->fetchAllAssociative();
 
-        $pageUids = array_map(static fn(array $r): int => (int)$r['uid'], $pageRows);
+        $pageUids = [];
+        foreach ($pageRows as $r) {
+            $uid = (int)$r['uid'];
+            $pageUids[] = $uid;
+            $targetsByTable['pages'][$uid] = true;
+        }
+        if (isset($targetsByTable['pages'])) {
+            $pageUids = array_values(array_unique(array_merge($pageUids, array_keys($targetsByTable['pages']))));
+        }
 
-        // Find tagged content elements or content elements on tagged pages
+        // 3. Find tagged tt_content (or CEs on QA pages)
         $ceQb = $pool->getQueryBuilderForTable('tt_content');
         $ceQb->getRestrictions()->removeAll();
-        $orConditions = [
+        $ceOr = [
             $ceQb->expr()->like('header', $ceQb->createNamedParameter($likePattern, ParameterType::STRING)),
             $ceQb->expr()->like('bodytext', $ceQb->createNamedParameter($likePattern, ParameterType::STRING)),
         ];
         if ($pageUids !== []) {
-            $orConditions[] = $ceQb->expr()->in('pid', array_map('strval', $pageUids));
+            $ceOr[] = $ceQb->expr()->in('pid', array_map('strval', $pageUids));
         }
-        $ceRows = $ceQb
-            ->select('uid', 'pid', 'CType', 'header', 'deleted')
-            ->from('tt_content')
-            ->where($ceQb->expr()->or(...$orConditions))
-            ->executeQuery()
-            ->fetchAllAssociative();
+        foreach ($ceQb->select('uid')->from('tt_content')->where($ceQb->expr()->or(...$ceOr))->executeQuery()->fetchAllAssociative() as $r) {
+            $targetsByTable['tt_content'][(int)$r['uid']] = true;
+        }
 
-        $ceUids = array_map(static fn(array $r): int => (int)$r['uid'], $ceRows);
+        // 4. Scan all other TCA record tables for records in QA pages/folders or tagged in their ctrl.label field
+        foreach ($GLOBALS['TCA'] as $tableName => $tca) {
+            if (!is_string($tableName) || !is_array($tca) || $tableName === 'pages' || $tableName === 'tt_content') {
+                continue;
+            }
+            if (str_starts_with($tableName, 'be_') || str_starts_with($tableName, 'cache_') || str_starts_with($tableName, 'cf_') || str_starts_with($tableName, 'index_')) {
+                continue;
+            }
+            if (str_starts_with($tableName, 'sys_') && $tableName !== 'sys_category') {
+                continue;
+            }
+            $labelField = (string)($tca['ctrl']['label'] ?? '');
+            $labelColType = (string)($tca['columns'][$labelField]['config']['type'] ?? '');
+            $canSearchLabel = $labelField !== '' && in_array($labelColType, ['input', 'text', 'slug', 'email'], true);
+
+            if (!$canSearchLabel && $pageUids === []) {
+                continue;
+            }
+
+            try {
+                $qb = $pool->getQueryBuilderForTable($tableName);
+                $qb->getRestrictions()->removeAll();
+                $orConds = [];
+                if ($canSearchLabel) {
+                    $orConds[] = $qb->expr()->like($labelField, $qb->createNamedParameter($likePattern, ParameterType::STRING));
+                }
+                if ($pageUids !== []) {
+                    $orConds[] = $qb->expr()->in('pid', array_map('strval', $pageUids));
+                }
+                if ($orConds === []) {
+                    continue;
+                }
+                $rows = $qb->select('uid')->from($tableName)->where($qb->expr()->or(...$orConds))->executeQuery()->fetchAllAssociative();
+                foreach ($rows as $r) {
+                    $targetsByTable[$tableName][(int)$r['uid']] = true;
+                }
+            } catch (\Throwable) {
+                // Skip tables without a backing DB table or without pid column
+            }
+        }
+
+        // Convert sets to sorted int arrays, keeping 'pages' last for deletion order
+        $foundByTable = [];
+        foreach ($targetsByTable as $tbl => $uidMap) {
+            $uids = array_keys($uidMap);
+            sort($uids);
+            if ($uids !== []) {
+                $foundByTable[$tbl] = $uids;
+            }
+        }
 
         if ($dryRun) {
             $output->writeln((string)json_encode([
@@ -92,20 +163,28 @@ final class CleanupCommand extends Command
                 'dryRun' => true,
                 'runId' => $runId,
                 'tag' => $tag,
-                'pagesFound' => $pageUids,
-                'contentElementsFound' => $ceUids,
+                'foundByTable' => $foundByTable,
+                'pagesFound' => $foundByTable['pages'] ?? [],
+                'contentElementsFound' => $foundByTable['tt_content'] ?? [],
                 'deletedPages' => 0,
                 'deletedContentElements' => 0,
+                'deletedRecords' => 0,
             ], JSON_PRETTY_PRINT));
             return Command::SUCCESS;
         }
 
         $errors = [];
         $cmd = [];
-        foreach ($ceUids as $uid) {
-            $cmd['tt_content'][$uid]['delete'] = 1;
+        // Queue non-page tables first, then pages
+        foreach ($foundByTable as $tbl => $uids) {
+            if ($tbl === 'pages') {
+                continue;
+            }
+            foreach ($uids as $uid) {
+                $cmd[$tbl][$uid]['delete'] = 1;
+            }
         }
-        foreach ($pageUids as $uid) {
+        foreach ($foundByTable['pages'] ?? [] as $uid) {
             $cmd['pages'][$uid]['delete'] = 1;
         }
 
@@ -118,14 +197,31 @@ final class CleanupCommand extends Command
             $errors = $dataHandler->errorLog;
 
             if ($hard) {
-                $ceConn = $pool->getConnectionForTable('tt_content');
-                foreach ($ceUids as $uid) {
-                    $ceConn->delete('tt_content', ['uid' => $uid]);
+                foreach ($foundByTable as $tbl => $uids) {
+                    if ($tbl === 'pages') {
+                        continue;
+                    }
+                    $conn = $pool->getConnectionForTable($tbl);
+                    foreach ($uids as $uid) {
+                        $conn->delete($tbl, ['uid' => $uid]);
+                    }
                 }
-                $pageConn = $pool->getConnectionForTable('pages');
-                foreach ($pageUids as $uid) {
-                    $pageConn->delete('pages', ['uid' => $uid]);
+                if (isset($foundByTable['pages'])) {
+                    $pageConn = $pool->getConnectionForTable('pages');
+                    foreach ($foundByTable['pages'] as $uid) {
+                        $pageConn->delete('pages', ['uid' => $uid]);
+                    }
                 }
+            }
+        }
+
+        $deletedByTable = array_map(static fn(array $uids): int => count($uids), $foundByTable);
+        $deletedPages = $deletedByTable['pages'] ?? 0;
+        $deletedCEs = $deletedByTable['tt_content'] ?? 0;
+        $deletedOtherRecords = 0;
+        foreach ($deletedByTable as $tbl => $cnt) {
+            if ($tbl !== 'pages' && $tbl !== 'tt_content') {
+                $deletedOtherRecords += $cnt;
             }
         }
 
@@ -135,10 +231,10 @@ final class CleanupCommand extends Command
             'hard' => $hard,
             'runId' => $runId,
             'tag' => $tag,
-            'deletedPages' => count($pageUids),
-            'deletedContentElements' => count($ceUids),
-            'pageUids' => $pageUids,
-            'contentElementUids' => $ceUids,
+            'deletedPages' => $deletedPages,
+            'deletedContentElements' => $deletedCEs,
+            'deletedRecords' => $deletedOtherRecords,
+            'deletedByTable' => $deletedByTable,
             'errors' => $errors,
         ], JSON_PRETTY_PRINT));
 

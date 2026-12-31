@@ -19,14 +19,14 @@ final class FixtureCommand extends Command
     protected function configure(): void
     {
         $this
-            ->setDescription('Create tagged QA records via DataHandler or verify saved DB values')
-            ->addOption('action', 'a', InputOption::VALUE_REQUIRED, 'Action: create-page | create-ce | verify')
+            ->setDescription('Create tagged QA pages, sysfolders, CEs, or TCA records via DataHandler, or verify saved DB values')
+            ->addOption('action', 'a', InputOption::VALUE_REQUIRED, 'Action: create-page | create-folder | create-ce | create-record | verify')
             ->addOption('run-id', 'r', InputOption::VALUE_OPTIONAL, 'QA run ID tag')
-            ->addOption('pid', 'p', InputOption::VALUE_OPTIONAL, 'Parent page UID', '1')
+            ->addOption('pid', 'p', InputOption::VALUE_OPTIONAL, 'Parent page/folder UID', '1')
             ->addOption('ctype', 'c', InputOption::VALUE_OPTIONAL, 'Content element CType', 'text')
-            ->addOption('title', 't', InputOption::VALUE_OPTIONAL, 'Page title or CE header')
+            ->addOption('title', 't', InputOption::VALUE_OPTIONAL, 'Page/folder title or CE header')
             ->addOption('fields', 'f', InputOption::VALUE_OPTIONAL, 'JSON object of additional field values', '{}')
-            ->addOption('table', null, InputOption::VALUE_OPTIONAL, 'Table name for verify action', 'tt_content')
+            ->addOption('table', null, InputOption::VALUE_OPTIONAL, 'TCA table name for create-record or verify', 'tt_content')
             ->addOption('uid', null, InputOption::VALUE_OPTIONAL, 'Record UID for verify action');
     }
 
@@ -66,18 +66,22 @@ final class FixtureCommand extends Command
         $dataHandler = GeneralUtility::makeInstance(DataHandler::class);
         $newKey = 'NEW_QA_' . bin2hex(random_bytes(4));
 
-        if ($action === 'create-page') {
+        if ($action === 'create-page' || $action === 'create-folder') {
+            $isFolder = $action === 'create-folder';
             $title = trim((string)($input->getOption('title') ?? ''));
             if (!str_contains($title, $tag)) {
-                $title = trim($tag . ' ' . ($title !== '' ? $title : 'QA Test Page'));
+                $title = trim($tag . ' ' . ($title !== '' ? $title : ($isFolder ? 'QA Records Folder' : 'QA Test Page')));
             }
             $record = array_merge([
                 'pid' => $pid,
-                'doktype' => 1,
+                'doktype' => $isFolder ? 254 : 1,
                 'hidden' => 0,
                 'title' => $title,
-                'slug' => '/qa-agent-' . strtolower(preg_replace('/[^a-zA-Z0-9-]+/', '-', $runId) ?? $runId),
             ], $extraFields);
+
+            if (!$isFolder && !isset($record['slug'])) {
+                $record['slug'] = '/qa-agent-' . strtolower(preg_replace('/[^a-zA-Z0-9-]+/', '-', $runId) ?? $runId);
+            }
 
             $dataHandler->start(['pages' => [$newKey => $record]], []);
             $dataHandler->process_datamap();
@@ -90,11 +94,12 @@ final class FixtureCommand extends Command
             $uid = (int)($dataHandler->substNEWwithIDs[$newKey] ?? 0);
             $output->writeln((string)json_encode([
                 'ok' => true,
-                'action' => 'create-page',
+                'action' => $action,
                 'uid' => $uid,
                 'pid' => $pid,
+                'doktype' => $record['doktype'],
                 'title' => $title,
-                'slug' => $record['slug'],
+                'slug' => $record['slug'] ?? null,
             ], JSON_PRETTY_PRINT));
             return Command::SUCCESS;
         }
@@ -133,6 +138,37 @@ final class FixtureCommand extends Command
             return Command::SUCCESS;
         }
 
+        if ($action === 'create-record') {
+            $table = (string)$input->getOption('table');
+            if (!isset($GLOBALS['TCA'][$table])) {
+                $output->writeln((string)json_encode(['ok' => false, 'error' => 'Unknown TCA table: ' . $table]));
+                return Command::FAILURE;
+            }
+            $labelField = (string)($GLOBALS['TCA'][$table]['ctrl']['label'] ?? '');
+            $record = array_merge(['pid' => $pid], $extraFields);
+            if ($labelField !== '' && isset($record[$labelField]) && is_string($record[$labelField]) && !str_contains($record[$labelField], $tag)) {
+                $record[$labelField] = trim($tag . ' ' . $record[$labelField]);
+            }
+
+            $dataHandler->start([$table => [$newKey => $record]], []);
+            $dataHandler->process_datamap();
+
+            if ($dataHandler->errorLog !== []) {
+                $output->writeln((string)json_encode(['ok' => false, 'errors' => $dataHandler->errorLog]));
+                return Command::FAILURE;
+            }
+
+            $uid = (int)($dataHandler->substNEWwithIDs[$newKey] ?? 0);
+            $output->writeln((string)json_encode([
+                'ok' => true,
+                'action' => 'create-record',
+                'table' => $table,
+                'uid' => $uid,
+                'pid' => $pid,
+            ], JSON_PRETTY_PRINT));
+            return Command::SUCCESS;
+        }
+
         $output->writeln((string)json_encode(['ok' => false, 'error' => 'Unknown action: ' . $action]));
         return Command::FAILURE;
     }
@@ -140,8 +176,8 @@ final class FixtureCommand extends Command
     private function verifyRecord(InputInterface $input, OutputInterface $output): int
     {
         $table = (string)$input->getOption('table');
-        if (!in_array($table, ['pages', 'tt_content'], true)) {
-            $output->writeln((string)json_encode(['ok' => false, 'error' => 'Unsupported table: ' . $table]));
+        if (!isset($GLOBALS['TCA'][$table])) {
+            $output->writeln((string)json_encode(['ok' => false, 'error' => 'Unknown TCA table: ' . $table]));
             return Command::FAILURE;
         }
         $uid = (int)$input->getOption('uid');
