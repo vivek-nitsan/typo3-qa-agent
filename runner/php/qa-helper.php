@@ -93,6 +93,8 @@ final class DiscoverCommand
             'userPermissions' => null,
         ];
 
+        $data = $this->annotateSources($data);
+
         $username = $input->getOption('user');
         if (is_string($username) && $username !== '') {
             $data['userPermissions'] = $this->discoverUserPermissions($username);
@@ -579,6 +581,235 @@ final class DiscoverCommand
             return '';
         }
         return $value;
+    }
+
+    private function annotateSources(array $data): array
+    {
+        $root = rtrim(Environment::getProjectPath(), '/');
+        $readJson = static function (string $file): array {
+            if (!is_file($file)) return [];
+            $v = json_decode((string)file_get_contents($file), true);
+            return is_array($v) ? $v : [];
+        };
+        $installedRaw = $readJson($root . '/vendor/composer/installed.json');
+        $installed = [];
+        foreach (($installedRaw['packages'] ?? $installedRaw) as $p) {
+            if (is_array($p) && isset($p['name'])) $installed[(string)$p['name']] = $p;
+        }
+        $rootComposer = $readJson($root . '/composer.json');
+        $pathPackages = [];
+        foreach (($rootComposer['repositories'] ?? []) as $repo) {
+            if (!is_array($repo) || ($repo['type'] ?? '') !== 'path') continue;
+            foreach ((array)($repo['url'] ?? []) as $url) {
+                if (!is_string($url)) continue;
+                $pattern = str_starts_with($url, '/') ? $url : $root . '/' . $url;
+                foreach ((glob(rtrim($pattern, '/')) ?: []) as $dir) {
+                    $manifest = $readJson($dir . '/composer.json');
+                    if (!empty($manifest['name'])) $pathPackages[(string)$manifest['name']] = true;
+                }
+            }
+        }
+
+        $ter = [];
+        try {
+            $pool = GeneralUtility::makeInstance(ConnectionPool::class);
+            $qb = $pool->getQueryBuilderForTable('sys_registry');
+            $registry = $qb->select('entry_namespace', 'entry_key', 'entry_value')->from('sys_registry')
+                ->where($qb->expr()->like('entry_namespace', $qb->createNamedParameter('%extensionmanager%')))
+                ->executeQuery()->fetchAllAssociative();
+            foreach ($registry as $entry) {
+                if (preg_match('/ter|download/i', (string)$entry['entry_namespace'] . ' ' . (string)$entry['entry_key'])) {
+                    $value = @json_decode((string)$entry['entry_value'], true);
+                    if (is_string($value)) $ter[$value] = true;
+                }
+            }
+        } catch (\Throwable $e) {
+            // No registry data is needed when paths already identify the source.
+        }
+
+        $packages = [];
+        try {
+            foreach (GeneralUtility::makeInstance(PackageManager::class)->getActivePackages() as $package) {
+                $key = (string)$package->getPackageKey();
+                $path = (string)$package->getPackagePath();
+                $manifest = $readJson($path . 'composer.json');
+                $name = (string)($manifest['name'] ?? '');
+                $real = str_replace('\\', '/', (string)(realpath($path) ?: $path));
+                $dist = (string)($installed[$name]['dist']['type'] ?? '');
+                $isCore = str_starts_with($name, 'typo3/cms-')
+                    || ($name === '' && (str_contains($real, '/typo3/sysext/') || (($package->isPartOfFactoryDefault() || $package->isProtected()) && !str_contains($real, '/typo3conf/ext/'))));
+                if ($isCore) {
+                    $source = 'core';
+                } elseif ($dist === 'path' || isset($pathPackages[$name]) || preg_match('#/packages/[^/]+#', substr($real, strlen(realpath($root) ?: $root)))) {
+                    $source = 'custom';
+                } elseif (str_contains($path, '/typo3conf/ext/') || str_contains($real, '/typo3conf/ext/')) {
+                    if (($installed[$name] ?? null) !== null || isset($ter[$key]) || is_file($path . '.ter') || is_file($path . 'ext_emconf_ter.php')) {
+                        $source = 'third-party';
+                    } else {
+                        $source = 'custom';
+                    }
+                } elseif (isset($installed[$name]) || str_contains($path, '/vendor/')) {
+                    $source = 'third-party';
+                } else {
+                    $base = rtrim(str_replace('\\', '/', (string)(realpath($root) ?: $root)), '/') . '/';
+                    $source = str_starts_with($real, $base) && !str_contains($real, '/vendor/') ? 'custom' : 'third-party';
+                }
+                $prefixes = [];
+                foreach (($manifest['autoload']['psr-4'] ?? []) as $prefix => $_) $prefixes[] = (string)$prefix;
+                $packages[$key] = ['source' => $source, 'name' => $name, 'path' => $path, 'prefixes' => $prefixes];
+            }
+        } catch (\Throwable $e) {
+            return $data;
+        }
+
+        $registered = [];
+        foreach (($GLOBALS['TYPO3_CONF_VARS']['EXTCONF']['extbase']['extensions'] ?? []) as $ext => $conf) {
+            foreach (($conf['plugins'] ?? []) as $pluginName => $plugin) {
+                $controllers = array_keys($plugin['controllers'] ?? []);
+                $owner = '';
+                foreach ($controllers as $class) {
+                    foreach ($packages as $key => $p) {
+                        foreach ($p['prefixes'] as $prefix) {
+                            if ($prefix !== '' && str_starts_with((string)$class, $prefix)) { $owner = $key; break 3; }
+                        }
+                    }
+                }
+                if ($owner === '') {
+                    foreach (array_keys($packages) as $key) {
+                        if (strtolower(str_replace('_', '', $key)) === strtolower(str_replace('_', '', (string)$ext))) { $owner = $key; break; }
+                    }
+                }
+                if ($owner !== '') $registered[strtolower((string)$ext) . '_' . strtolower((string)$pluginName)] = $owner;
+            }
+        }
+
+        // The configuration files tell which extension originally registers an item.
+        $files = [];
+        foreach ($packages as $key => $p) {
+            $list = array_merge(
+                [$p['path'] . 'ext_localconf.php', $p['path'] . 'ext_tables.php'],
+                glob($p['path'] . 'Configuration/TCA/Overrides/*.php') ?: [],
+                glob($p['path'] . 'Configuration/TCA/*.php') ?: []
+            );
+            if (is_dir($p['path'] . 'ContentBlocks')) {
+                foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($p['path'] . 'ContentBlocks', \FilesystemIterator::SKIP_DOTS)) as $f) {
+                    if ($f->getFilename() === 'config.yaml') $list[] = $f->getPathname();
+                }
+            }
+            $text = '';
+            foreach ($list as $f) {
+                if (is_file($f) && filesize($f) < 2000000) $text .= (string)file_get_contents($f) . "\n";
+            }
+            $files[$key] = $text;
+        }
+
+        // Prefer non-core extensions when both mention the same identifier.
+        $order = array_keys($packages);
+        usort($order, static fn(string $a, string $b): int =>
+            (($packages[$a]['source'] === 'core') <=> ($packages[$b]['source'] === 'core')) ?: strlen($b) <=> strlen($a));
+
+        $findExtRef = static function ($value, bool $nonCoreOnly = false) use ($packages): string {
+            if (!is_string($value)) return '';
+            if (preg_match_all('/EXT:([A-Za-z0-9_-]+)\//', $value, $m)) {
+                foreach ($m[1] as $key) {
+                    if (isset($packages[$key]) && (!$nonCoreOnly || $packages[$key]['source'] !== 'core')) return $key;
+                }
+            }
+            return '';
+        };
+        $byPrefix = static function (string $id) use ($order): string {
+            $best = '';
+            $norm = strtolower(str_replace('_', '', $id));
+            foreach ($order as $key) {
+                $candidates = [$key . '_', 'tx_' . $key . '_', strtolower(str_replace('_', '', $key)) . '_'];
+                foreach ($candidates as $c) {
+                    if (str_starts_with(strtolower($id), strtolower($c))) {
+                        if ($best === '' || strlen($key) > strlen($best)) $best = $key;
+                    }
+                }
+            }
+            return $best;
+        };
+
+        $columns = $GLOBALS['TCA']['tt_content']['columns'] ?? [];
+        $tcaItems = [];
+        foreach (['CType', 'list_type'] as $field) {
+            foreach (($columns[$field]['config']['items'] ?? []) as $item) {
+                $value = (string)($item['value'] ?? $item[1] ?? '');
+                if ($value !== '') $tcaItems[$field][$value] = $item;
+            }
+        }
+        $groups = $columns['CType']['config']['itemGroups'] ?? [];
+
+        $resolve = function (string $id, string $field) use ($registered, $tcaItems, $packages, $findExtRef, $byPrefix, $files, $order, $groups): string {
+            if (isset($registered[strtolower($id)])) return $registered[strtolower($id)];
+            $item = $tcaItems[$field][$id] ?? [];
+            $parts = [];
+            foreach (['label', 0, 'description', 'icon', 3] as $k) {
+                if (isset($item[$k]) && is_string($item[$k])) $parts[] = $item[$k];
+            }
+            $group = (string)($item['group'] ?? '');
+            foreach ($parts as $part) {
+                $ref = $findExtRef($part);
+                if ($ref !== '') return $ref;
+            }
+            foreach ([$group] as $g) {
+                if (isset($packages[$g])) return $g;
+                $ref = $findExtRef($groups[$g] ?? '');
+                if ($ref !== '') return $ref;
+            }
+            $prefix = $byPrefix($id);
+            if ($prefix !== '') return $prefix;
+
+            $quoted = preg_quote($id, '/');
+            foreach ($order as $key) {
+                $text = $files[$key] ?? '';
+                if (preg_match('/[\'"]' . $quoted . '[\'"]|name:\s*[^\n]*\/' . $quoted . '\s*$/m', $text)) {
+                    if ($packages[$key]['source'] === 'core' || preg_match('/[\'"](?:value|ctype|CType|list_type)[\'"]\s*=>\s*[\'"]' . $quoted . '[\'"]|(?:addPlugin|addTcaSelectItem|registerPlugin)\s*\([^;]*[\'"]' . $quoted . '[\'"]|name:\s*[^\n]*\/' . $quoted . '/m', $text)) {
+                        return $key;
+                    }
+                }
+            }
+            $ds = $this->resolveFlexFormDsForCType($id, $GLOBALS['TCA']['tt_content'] ?? []);
+            $ref = $findExtRef($ds);
+            if ($ref !== '') return $ref;
+            return '';
+        };
+
+        foreach ($data['contentElements'] as &$ce) {
+            $key = $resolve((string)$ce['ctype'], 'CType');
+            if ($key === '' && empty($ce['isCustom'])) $key = isset($packages['frontend']) ? 'frontend' : 'core';
+            $ce['extension'] = $key !== '' ? $key : 'unknown';
+            $ce['source'] = $key !== '' ? ($packages[$key]['source'] ?? 'unknown') : (!empty($ce['isCustom']) ? 'custom' : 'core');
+        }
+        unset($ce);
+        foreach ($data['plugins'] as &$plugin) {
+            $key = $resolve((string)$plugin['identifier'], ($plugin['registrationType'] ?? '') === 'list_type' ? 'list_type' : 'CType');
+            $plugin['extension'] = $key !== '' ? $key : 'unknown';
+            $plugin['source'] = $key !== '' ? $packages[$key]['source'] : 'unknown';
+        }
+        unset($plugin);
+        foreach ($data['recordTables'] as &$table) {
+            $name = (string)$table['table'];
+            $key = '';
+            // Prefer the extension that owns the table definition.
+            foreach ($order as $candidate) {
+                if (!in_array($candidate, array_keys($packages), true)) continue;
+            }
+            foreach ($packages as $candidate => $p) {
+                if (is_file($p['path'] . 'Configuration/TCA/' . $name . '.php')) { $key = $candidate; break; }
+            }
+            if ($key === '') $key = $byPrefix($name);
+            if ($key === '') $key = $findExtRef($GLOBALS['TCA'][$name]['ctrl']['title'] ?? '');
+            $table['extension'] = $key !== '' ? $key : 'unknown';
+            $table['source'] = $key !== '' ? $packages[$key]['source'] : 'unknown';
+        }
+        unset($table);
+        foreach ($data['extensions'] as &$ext) {
+            if (isset($ext['key'], $packages[$ext['key']])) $ext['source'] = $packages[$ext['key']]['source'];
+        }
+        unset($ext);
+        return $data;
     }
 
     private function discoverExtensions(): array

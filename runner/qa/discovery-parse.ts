@@ -123,6 +123,9 @@ function availabilityFields(n: Normalizer, item: Obj, p: string): Obj {
   for (const key of ["availableInWizard", "allowedOnPage", "allowedOnFolder"]) {
     if (item[key] !== undefined && item[key] !== null) out[key] = n.bool(item[key], p + "." + key, true);
   }
+  for (const key of ["extension", "source"]) {
+    if (typeof item[key] === "string" && item[key]) out[key] = item[key];
+  }
   if (typeof item.unavailableReason === "string" && item.unavailableReason) out.unavailableReason = item.unavailableReason;
   return out;
 }
@@ -239,6 +242,7 @@ export function parseDiscoveryLenient(input: unknown): LenientParseResult {
       title: n.str(e.title, p + ".title", key) || key,
       version: n.str(e.version, p + ".version"),
       isCore: n.bool(e.isCore, p + ".isCore", composerName.startsWith("typo3/cms-")),
+      ...(typeof e.source === "string" && e.source ? { source: e.source } : {}),
     };
   });
 

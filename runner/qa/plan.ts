@@ -1,3 +1,5 @@
+import { generateTestPlanWithRules } from "../ai/rules.js";
+import { caseOrigin, type Selection } from "../ai/selection.js";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { buildTestPlan } from "../ai/provider.js";
@@ -13,6 +15,7 @@ export interface PlanOptions {
   outFile?: string;
   maxCases?: number;
   wholeTesting?: boolean;
+  selection?: Selection;
 }
 
 export async function runPlan(options: PlanOptions): Promise<TestPlan> {
@@ -31,7 +34,9 @@ export async function runPlan(options: PlanOptions): Promise<TestPlan> {
     }
     const forceHidden = Boolean(options.config.forceHidden);
     const filtered = discoveryForPlanning(options.discovery, options.instruction, Boolean(options.wholeTesting), forceHidden);
-    const generated = await buildTestPlan(filtered, options.instruction, options.config, {
+    const generated = options.selection
+      ? generateTestPlanWithRules(filtered, options.instruction, { maxCases: options.maxCases, selection: options.selection })
+      : await buildTestPlan(filtered, options.instruction, options.config, {
       maxCases: options.maxCases,
       wholeTesting: options.wholeTesting,
     });
@@ -43,6 +48,10 @@ export async function runPlan(options: PlanOptions): Promise<TestPlan> {
     );
   }
 
+  if (options.discovery) {
+    const original = options.discovery;
+    plan = { ...plan, testCases: plan.testCases.map((tc) => tc.extension ? tc : { ...tc, ...caseOrigin(tc, original) }) };
+  }
   if (options.outFile) {
     mkdirSync(dirname(options.outFile), { recursive: true });
     writeFileSync(options.outFile, JSON.stringify(plan, null, 2), "utf8");

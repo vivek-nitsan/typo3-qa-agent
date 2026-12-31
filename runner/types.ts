@@ -33,6 +33,8 @@ export const ContentElementSchema = z.object({
   availableInWizard: z.boolean().optional(),
   allowedOnPage: z.boolean().optional(),
   unavailableReason: z.string().optional(),
+  extension: z.string().optional(),
+  source: z.string().optional(),
   ctype: z.string(),
   label: z.string(),
   group: z.string().default("default"),
@@ -43,6 +45,8 @@ export const ContentElementSchema = z.object({
 });
 
 export const PluginSchema = z.object({
+  extension: z.string().optional(),
+  source: z.string().optional(),
   availableInWizard: z.boolean().optional(),
   allowedOnPage: z.boolean().optional(),
   unavailableReason: z.string().optional(),
@@ -67,6 +71,8 @@ export const RecordTableCtrlSchema = z.object({
 });
 
 export const RecordTableSchema = z.object({
+  extension: z.string().optional(),
+  source: z.string().optional(),
   allowedOnPage: z.boolean().optional(),
   allowedOnFolder: z.boolean().optional(),
   table: z.string(),
@@ -99,6 +105,7 @@ export const ExtensionSchema = z.object({
   title: z.string(),
   version: z.string(),
   isCore: z.boolean(),
+  source: z.string().optional(),
 });
 
 export const ModuleSchema = z.object({
@@ -154,6 +161,8 @@ export const TestActionSchema = z.enum([
 ]);
 
 export const TestCaseSchema = z.object({
+  extension: z.string().optional(),
+  source: z.string().optional(),
   id: z.string(),
   name: z.string(),
   category: z.enum(["positive", "negative", "edge", "plugin", "lifecycle", "record", "module"]).default("positive"),

@@ -1,6 +1,6 @@
 {
   "name": "typo3-qa-agent",
-  "version": "2.1.2",
+  "version": "2.2.0",
   "description": "Autonomous TYPO3 Backend QA/QC Agent and Upgrade/Version Comparison Runner (Grok + Cursor + Playwright)",
   "type": "module",
   "bin": {
