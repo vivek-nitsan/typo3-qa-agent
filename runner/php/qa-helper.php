@@ -1333,7 +1333,9 @@ final class CleanupCommand
         if ($cmd !== []) {
             Bootstrap::initializeBackendAuthentication();
             $dataHandler = GeneralUtility::makeInstance(DataHandler::class);
-            $dataHandler->deleteTree = true;
+            if (property_exists($dataHandler, 'deleteTree')) {
+                $dataHandler->deleteTree = true;
+            }
             $dataHandler->start([], $cmd);
             $dataHandler->process_cmdmap();
             $errors = $dataHandler->errorLog;
@@ -1884,12 +1886,16 @@ final class PageAvailability
         $controller = GeneralUtility::makeInstance(NewContentElementController::class);
         foreach (['id' => $pid, 'uid_pid' => $pid, 'pageInfo' => ['uid' => $pid, 'doktype' => 1], 'colPos' => 0] as $name => $value) {
             $property = new ReflectionProperty(NewContentElementController::class, $name);
+            if (PHP_VERSION_ID < 80100) {
             $property->setAccessible(true);
+        }
             $property->setValue($controller, $value);
         }
         $request = (new ServerRequest('https://localhost/typo3/'))->withQueryParams(['id' => $pid, 'colPos' => 0]);
         $method = new \ReflectionMethod(NewContentElementController::class, 'getWizards');
-        $method->setAccessible(true);
+        if (PHP_VERSION_ID < 80100) {
+            $method->setAccessible(true);
+        }
         $items = $method->getNumberOfRequiredParameters() > 0
             ? $method->invoke($controller, $request)
             : $method->invoke($controller);
@@ -2127,6 +2133,14 @@ function qaHelperBootstrap(): void
         : 2;
     \TYPO3\CMS\Core\Core\SystemEnvironmentBuilder::run(0, $cliType);
     \TYPO3\CMS\Core\Core\Bootstrap::init($classLoader);
+    // The helper must not fail on PHP deprecation notices (e.g. PHP 8.5 with TYPO3 in Development context).
+    $qaPreviousErrorHandler = set_error_handler(null);
+    set_error_handler(static function (int $errno, string $errstr, string $errfile = '', int $errline = 0) use (&$qaPreviousErrorHandler) {
+        if ($errno === E_DEPRECATED || $errno === E_USER_DEPRECATED) {
+            return true;
+        }
+        return is_callable($qaPreviousErrorHandler) ? (bool)$qaPreviousErrorHandler($errno, $errstr, $errfile, $errline) : false;
+    });
     $cliUserClass = 'TYPO3\\CMS\\Core\\Authentication\\CommandLineUserAuthentication';
     if (class_exists($cliUserClass)) {
         \TYPO3\CMS\Core\Core\Bootstrap::initializeBackendUser($cliUserClass);

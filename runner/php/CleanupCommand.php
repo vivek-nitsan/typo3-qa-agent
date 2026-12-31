@@ -191,7 +191,9 @@ final class CleanupCommand extends Command
         if ($cmd !== []) {
             Bootstrap::initializeBackendAuthentication();
             $dataHandler = GeneralUtility::makeInstance(DataHandler::class);
-            $dataHandler->deleteTree = true;
+            if (property_exists($dataHandler, 'deleteTree')) {
+                $dataHandler->deleteTree = true;
+            }
             $dataHandler->start([], $cmd);
             $dataHandler->process_cmdmap();
             $errors = $dataHandler->errorLog;
