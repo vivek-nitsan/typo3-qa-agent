@@ -1,0 +1,13 @@
+{
+  "fromMajor": 13,
+  "toMajor": 14,
+  "notes": [
+    "Legacy CType='list' and list_type plugin registration removed in TYPO3 14; plugins must register as CTypes.",
+    "FlexForm data structures moved from columns.pi_flexform.config.ds['*,ctype'] to types[ctype].columnsOverrides.pi_flexform.config.ds.",
+    "Backend module navigation reorganised (e.g. 'content' top-level group, 'records' module).",
+    "FormEngine Close button rendered as <button title='Close'> instead of <a title='Close'>."
+  ],
+  "expectedRemovals": [
+    "list"
+  ]
+}

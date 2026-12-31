@@ -1,0 +1,11 @@
+{
+  "fromMajor": 12,
+  "toMajor": 13,
+  "notes": [
+    "Plugins migrating from CType='list' + list_type to dedicated CType values (https://docs.typo3.org/permalink/t3coreapi:plugins-list-type-migration@13.4).",
+    "Site Sets introduced for TypoScript and configuration alongside legacy sys_template.",
+    "New Content Element Wizard moved to RecordCreationController with web components.",
+    "FlexForm TCEforms XML wrapper became optional in TYPO3 13."
+  ],
+  "expectedRemovals": []
+}
