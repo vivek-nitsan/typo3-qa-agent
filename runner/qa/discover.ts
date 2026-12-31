@@ -398,7 +398,22 @@ export async function runDiscover(options: DiscoverOptions): Promise<Discovery> 
       if (user) {
         args.push("--user=" + user);
       }
-      raw = runTypo3Cli(config.typo3Cli, args);
+      const requestedPid = (config.parentPid ?? "").trim();
+      if (requestedPid && Number(requestedPid) > 0 && Number.isInteger(Number(requestedPid))) {
+        args.push("--pid=" + requestedPid);
+      }
+      try {
+        raw = runTypo3Cli(config.typo3Cli, args);
+      } catch (err) {
+        const e = err as { stderr?: string | Buffer; stdout?: string | Buffer; message?: string };
+        const detail = [e.stderr, e.stdout, e.message].map((x) => x ? String(x) : "").join(" ");
+        if (args.some((arg) => arg.startsWith("--pid=")) && /option.*--pid.*does not exist/i.test(detail)) {
+          console.warn("[discover] The installed companion extension is older and does not support --pid. Update it with: npx qa-agent install-extension <projectDir>");
+          raw = runTypo3Cli(config.typo3Cli, args.filter((arg) => !arg.startsWith("--pid=")));
+        } else {
+          throw err;
+        }
+      }
     } catch (err) {
       const e = err as { message?: string; stdout?: string | Buffer; stderr?: string | Buffer };
       const detail = [e.stderr?.toString(), e.stdout?.toString(), e.message ?? String(err)].filter(Boolean).join("\n");
@@ -421,6 +436,20 @@ export async function runDiscover(options: DiscoverOptions): Promise<Discovery> 
       const result = parseDiscoveryLenient({ ...(parsed as Record<string, unknown>), source: "cli" });
       logDiscoveryWarnings(result.warnings);
       discovery = result.discovery;
+      if (discovery.availability) {
+        let selected = 0;
+        selected = selectTargetSite(config, discovery).parentPid;
+        if (selected && selected !== discovery.availability.pid) {
+          const args = ["qa:discover", "--json", "--pid=" + selected];
+          const user = beUserForPerms || config.beUser;
+          if (user) args.push("--user=" + user);
+          const again = runTypo3Cli(config.typo3Cli, args);
+          const startAgain = again.indexOf("{");
+          if (startAgain < 0) throw new Error("[discover] qa:discover --pid=" + selected + " did not return JSON.");
+          discovery = parseDiscoveryLenient({ ...JSON.parse(again.slice(startAgain)), source: "cli" }).discovery;
+        }
+        if (discovery.availability?.warning) console.warn("[discover] " + discovery.availability.warning);
+      }
       console.log("[discover] CLI discovery succeeded.");
     }
   } else if (!forceUiFallback) {

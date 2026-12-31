@@ -30,6 +30,9 @@ export const FieldSchema = z.object({
 });
 
 export const ContentElementSchema = z.object({
+  availableInWizard: z.boolean().optional(),
+  allowedOnPage: z.boolean().optional(),
+  unavailableReason: z.string().optional(),
   ctype: z.string(),
   label: z.string(),
   group: z.string().default("default"),
@@ -40,6 +43,9 @@ export const ContentElementSchema = z.object({
 });
 
 export const PluginSchema = z.object({
+  availableInWizard: z.boolean().optional(),
+  allowedOnPage: z.boolean().optional(),
+  unavailableReason: z.string().optional(),
   registrationType: z.enum(["list_type", "ctype"]),
   identifier: z.string(),
   ctype: z.string(),
@@ -61,6 +67,8 @@ export const RecordTableCtrlSchema = z.object({
 });
 
 export const RecordTableSchema = z.object({
+  allowedOnPage: z.boolean().optional(),
+  allowedOnFolder: z.boolean().optional(),
   table: z.string(),
   title: z.string(),
   isCustom: z.boolean().default(true),
@@ -102,6 +110,11 @@ export const ModuleSchema = z.object({
 });
 
 export const DiscoverySchema = z.object({
+  availability: z.object({
+    pid: z.number(),
+    source: z.string().optional(),
+    warning: z.string().optional(),
+  }).optional(),
   schemaVersion: z.string().default("1.1"),
   discoveredAt: z.string(),
   source: z.enum(["cli", "ui-fallback"]).optional(),
@@ -154,6 +167,8 @@ export const TestCaseSchema = z.object({
   moduleIdentifier: z.string().optional(),
   listType: z.string().nullable().optional(),
   wizardGroup: z.string().optional(),
+  useEditForm: z.boolean().optional(),
+  skipReason: z.string().optional(),
   description: z.string().default(""),
   fields: z.record(z.union([z.string(), z.number(), z.boolean()])).default({}),
   flexFormFields: z.record(z.union([z.string(), z.number(), z.boolean()])).default({}),
@@ -168,6 +183,7 @@ export const TestPlanSchema = z.object({
   generatedAt: z.string().default(() => new Date().toISOString()),
   instruction: z.string().default(""),
   wholeTesting: z.boolean().default(false),
+  forceHidden: z.boolean().optional(),
   aiProvider: z.string().default("Host Agent"),
   aiModel: z.string().optional(),
   typo3Version: z.string().default("unknown"),
@@ -270,6 +286,11 @@ export const QaRunResultSchema = z.object({
   testedPlugins: z.array(z.string()).default([]),
   testedTables: z.array(z.string()).default([]),
   testedModules: z.array(z.string()).default([]),
+  unavailable: z.array(z.object({
+    type: z.enum(["content_element", "plugin", "record"]),
+    name: z.string(),
+    reason: z.string(),
+  })).optional(),
   results: z.array(TestCaseResultSchema),
   issues: z.array(IssueSchema),
   codeCheck: z.lazy(() => CodeCheckResultSchema).optional(),

@@ -3,7 +3,9 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright";
 import { runAxeAudit } from "../a11y/axe.js";
-import { detectPhpOrTypo3ErrorsInHtml } from "../adapters/base.js";
+import { detectPhpOrTypo3ErrorsInHtml, SkipCaseError, WizardItemMissingError } from "../adapters/base.js";
+import { checkCase, UNAVAILABLE_REASON, unavailableItems } from "./availability.js";
+import type { Frame } from "playwright";
 import { getAdapterForVersion } from "../adapters/index.js";
 import { assertWriteAllowed, QaConfig, redactSecrets, typo3CliCwd } from "../config.js";
 import { runStepsCase } from "./steps.js";
@@ -95,7 +97,7 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
       moduleIdentifier: tc.moduleIdentifier,
       status: "skipped",
       durationMs: 0,
-      details: "Dry-run mode: no writes performed.",
+      details: tc.skipReason ? "Skipped: " + tc.skipReason : "Dry-run mode: no writes performed.",
       consoleErrors: [],
       failedRequests: [],
       phpErrors: [],
@@ -104,6 +106,7 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
     }));
     const dryRes: QaRunResult = {
       schemaVersion: "1.0",
+      unavailable: unavailableItems(discovery, Boolean(config.typo3Cli)),
       mode: "qa",
       runId,
       startedAt,
@@ -150,6 +153,9 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
     if (needsTarget) {
       target = selectTargetSite(config, discovery);
       console.log("[run] QA parent page: " + target.parentPid + (target.site ? " (site " + target.site.identifier + ")" : ""));
+      if (config.typo3Cli && discovery?.availability && discovery.availability.pid !== target.parentPid) {
+        discovery = await runDiscover({ config });
+      }
     }
   }
 
@@ -237,9 +243,11 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
 
       let status: TestCaseResult["status"] = "passed";
       let details = "";
+      const availability = checkCase(tc, discovery, Boolean(config.typo3Cli));
       let phpErrors: string[] = [];
 
       try {
+        if (!availability.allowed) throw new SkipCaseError(availability.reason);
         // ============================================================
         // BRANCH 1: BACKEND MODULE SMOKE CHECK
         // ============================================================
@@ -409,9 +417,6 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
         // BRANCH 3: CONTENT ELEMENT OR PLUGIN TEST (tt_content)
         // ============================================================
         else if (tc.ctype) {
-          if (tc.targetType === "plugin") testedPlugins.add(tc.ctype);
-          else testedCTypes.add(tc.ctype);
-
           const tag = `[QA-AGENT ${runId}]`;
           const taggedFields: Record<string, string | boolean | number> = { ...tc.fields };
           if (typeof taggedFields.header === "string" && !String(taggedFields.header).includes(tag)) {
@@ -422,7 +427,24 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
 
           await adapter.dismissUnsavedModalIfPresent(bePage);
           const pageFrame = await adapter.openPageModule(bePage, qaPageUid);
-          const formFrame = await adapter.openNewContentWizard(bePage, pageFrame, tc.ctype, tc.wizardGroup);
+          let formFrame: Frame;
+          let usedEditForm = false;
+          if (config.forceHidden && (tc.useEditForm || availability.hidden)) {
+            formFrame = await adapter.openNewContentEditForm(bePage, pageFrame, qaPageUid, tc.ctype, tc.listType);
+            usedEditForm = true;
+          } else {
+            try {
+              formFrame = await adapter.openNewContentWizard(bePage, pageFrame, tc.ctype, tc.wizardGroup);
+            } catch (err) {
+              if (!(err instanceof WizardItemMissingError)) throw err;
+              if (!availability.allowed) throw new SkipCaseError(availability.reason || UNAVAILABLE_REASON);
+              console.log("[run] " + err.message + " Opening the record edit form directly.");
+              formFrame = await adapter.openNewContentEditForm(bePage, pageFrame, qaPageUid, tc.ctype, tc.listType);
+              usedEditForm = true;
+            }
+          }
+          if (tc.targetType === "plugin") testedPlugins.add(tc.ctype);
+          else testedCTypes.add(tc.ctype);
 
           for (const [fieldName, value] of Object.entries(taggedFields)) {
             await adapter.fillFormField(formFrame, fieldName, value, "tt_content");
@@ -458,11 +480,14 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
             });
           } else {
             details = `Created ${tc.ctype}${createdUid ? ` (UID ${createdUid})` : ""} via FormEngine.`;
+            if (usedEditForm) details += " Used the direct record edit form fallback (defVals) because the element is hidden from the wizard.";
 
             if (createdUid && config.typo3Cli) {
               const row = verifyDbRow(config.typo3Cli, "tt_content", createdUid, runId);
               if (row && String(row.CType) === tc.ctype) {
                 details += " DB value verified.";
+              } else if (usedEditForm) {
+                throw new Error("The direct edit form did not save the requested CType " + tc.ctype + ".");
               }
             }
 
@@ -515,6 +540,11 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
           }
         }
       } catch (err) {
+        if (err instanceof SkipCaseError) {
+          status = "skipped";
+          details = "Skipped: " + err.message;
+          console.log("[run] " + tc.id + " skipped: " + err.message);
+        } else {
         siteError = await watcher.check(true);
         await adapter.dismissUnsavedModalIfPresent(bePage).catch(() => {});
         // Leave any half-filled form so the next test case starts from a clean module view.
@@ -540,6 +570,7 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
           reproSteps: [`Run test case ${tc.id} (${tc.name})`],
           screenshot: shot,
         });
+        }
       } finally {
         if (!siteError) {
           if (status === "failed") siteError = await watcher.check(true);
@@ -691,6 +722,17 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
     testedPlugins: Array.from(testedPlugins),
     testedTables: Array.from(testedTables),
     testedModules: Array.from(testedModules),
+    unavailable: [
+      ...unavailableItems(discovery, Boolean(config.typo3Cli)),
+      ...plan.testCases.flatMap((tc) => {
+        const r = results.find((x) => x.id === tc.id);
+        if (!r || r.status !== "skipped" || !r.details?.startsWith("Skipped: ")) return [];
+        const name = tc.listType || tc.ctype || tc.table || tc.id;
+        const type: "content_element" | "plugin" | "record" = tc.targetType === "plugin" ? "plugin" : tc.targetType === "record" ? "record" : "content_element";
+        if (unavailableItems(discovery, Boolean(config.typo3Cli)).some((u) => u.name === name)) return [];
+        return [{ type, name, reason: r.details.slice("Skipped: ".length) }];
+      }).filter((u, i, all) => all.findIndex((x) => x.type === u.type && x.name === u.name) === i),
+    ],
     summary,
     results,
     issues: allIssues,

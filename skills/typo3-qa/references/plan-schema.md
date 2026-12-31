@@ -17,6 +17,16 @@ npx qa-agent run --plan qa-reports/plan.json
 
 Only `testCases` is required. Each test case has an `id`, a `name`, and a `targetType`.
 
+## Availability on the QA page
+
+Discovery resolves the effective page TSconfig, wizard items and TCEFORM settings for the selected QA parent page. Content elements and plugins have `availableInWizard` and `allowedOnPage`; record tables have `allowedOnPage` and `allowedOnFolder`.
+
+- In general plans, include only content elements and plugins where `availableInWizard` and `allowedOnPage` are not `false`. For records, use tables where `allowedOnFolder` is not `false` (or `allowedOnPage` without the CLI).
+- If the user explicitly asks for an item that is not allowed on the page, include that case with `"skipReason": "not available on this page (hidden by TSconfig/site set)"`.
+- If the user explicitly asks for an item that is only hidden from the wizard but still allowed by TCEFORM, include the item normally. The runner tries the wizard and then opens the record edit form with `defVals`.
+- Use `--force-hidden` to include hidden but allowed items in a generated plan. Never use the edit form for items removed by TCEFORM.
+- If an item is missing from the wizard at runtime, the runner falls back to the edit form when TCEFORM allows it; otherwise it marks the case skipped.
+
 ## Built-in case types
 
 Use these when they fit. The runner does the clicks for you.

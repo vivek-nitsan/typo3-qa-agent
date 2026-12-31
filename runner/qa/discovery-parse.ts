@@ -118,6 +118,15 @@ function normalizeFields(n: Normalizer, raw: unknown, path: string): Obj[] {
   return n.arr(raw, path).map((f, i) => normalizeField(n, f, path + "[" + i + "]")).filter((f): f is Obj => f !== null);
 }
 
+function availabilityFields(n: Normalizer, item: Obj, p: string): Obj {
+  const out: Obj = {};
+  for (const key of ["availableInWizard", "allowedOnPage", "allowedOnFolder"]) {
+    if (item[key] !== undefined && item[key] !== null) out[key] = n.bool(item[key], p + "." + key, true);
+  }
+  if (typeof item.unavailableReason === "string" && item.unavailableReason) out.unavailableReason = item.unavailableReason;
+  return out;
+}
+
 function list(n: Normalizer, raw: unknown, path: string, fn: (item: Obj, path: string) => Obj | null): Obj[] {
   const out: Obj[] = [];
   n.arr(raw, path).forEach((item, i) => {
@@ -157,6 +166,7 @@ export function parseDiscoveryLenient(input: unknown): LenientParseResult {
       return null;
     }
     return {
+      ...availabilityFields(n, c, p),
       ctype,
       label: n.str(c.label, p + ".label", ctype) || ctype,
       group: n.str(c.group, p + ".group", "default") || "default",
@@ -176,6 +186,7 @@ export function parseDiscoveryLenient(input: unknown): LenientParseResult {
     const listType = n.optStr(pl.listType, p + ".listType") ?? null;
     const reg = n.str(pl.registrationType, p + ".registrationType", listType ? "list_type" : "ctype");
     return {
+      ...availabilityFields(n, pl, p),
       registrationType: reg === "list_type" ? "list_type" : "ctype",
       identifier,
       ctype: n.str(pl.ctype, p + ".ctype", listType ? "list" : identifier) || identifier,
@@ -194,6 +205,7 @@ export function parseDiscoveryLenient(input: unknown): LenientParseResult {
     const ctrl = isObj(t.ctrl) ? t.ctrl : {};
     const storage = n.str(t.storage, p + ".storage", "sysfolder");
     return {
+      ...availabilityFields(n, t, p),
       table,
       title: n.str(t.title, p + ".title", table) || table,
       isCustom: n.bool(t.isCustom, p + ".isCustom", table.startsWith("tx_")),
@@ -276,6 +288,13 @@ export function parseDiscoveryLenient(input: unknown): LenientParseResult {
     modules,
     userPermissions: isObj(r.userPermissions) ? r.userPermissions : null,
   };
+  if (isObj(r.availability) && Number(r.availability.pid) > 0) {
+    candidate.availability = {
+      pid: Number(r.availability.pid),
+      ...(typeof r.availability.source === "string" ? { source: r.availability.source } : {}),
+      ...(typeof r.availability.warning === "string" ? { warning: r.availability.warning } : {}),
+    };
+  }
   if (Array.isArray(r.undetected)) candidate.undetected = r.undetected.filter((x) => typeof x === "string");
 
   const parsed = DiscoverySchema.safeParse(candidate);

@@ -2,6 +2,8 @@
 
 When acting as the AI planner inside Cursor, Grok, Claude Code, or a cloud coding agent:
 
+Before writing a plan, follow the **Availability on the QA page** rules in [plan-schema.md](plan-schema.md#availability-on-the-qa-page).
+
 ## TestPlan JSON (`qa-agent plan --from-file <plan.json>` or `qa-agent test --plan <plan.json>`)
 ```json
 {

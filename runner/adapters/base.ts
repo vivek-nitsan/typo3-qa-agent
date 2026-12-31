@@ -28,6 +28,7 @@ export interface Typo3Adapter {
   openNewRecordForm(page: Page, table: string, pid: number): Promise<Frame>;
   openBackendModule(page: Page, moduleIdentifier: string): Promise<{ opened: boolean; phpErrors: string[] }>;
   openNewContentWizard(page: Page, contentFrame: Frame, ctype: string, wizardGroup?: string): Promise<Frame>;
+  openNewContentEditForm(page: Page, contentFrame: Frame, pageUid: number, ctype: string, listType?: string | null): Promise<Frame>;
   fillFormField(formFrame: Frame, fieldName: string, value: string | number | boolean, table?: string): Promise<boolean>;
   fillFlexFormField(formFrame: Frame, fieldName: string, value: string | number | boolean): Promise<boolean>;
   saveForm(formFrame: Frame, table?: string): Promise<{ savedUid: number | null; flashErrors: string[]; phpErrors: string[] }>;
@@ -56,6 +57,9 @@ export function detectPhpOrTypo3ErrorsInHtml(html: string, text: string): string
   }
   return Array.from(new Set(errors));
 }
+
+export class WizardItemMissingError extends Error {}
+export class SkipCaseError extends Error {}
 
 export class BaseTypo3Adapter implements Typo3Adapter {
   readonly majorVersion: number;
@@ -307,7 +311,7 @@ export class BaseTypo3Adapter implements Typo3Adapter {
     }
 
     if ((await item.count()) === 0) {
-      throw new Error(`Content element "${ctype}" not found in TYPO3 v${this.majorVersion} New Content Element wizard.`);
+      throw new WizardItemMissingError(`Content element "${ctype}" not found in TYPO3 v${this.majorVersion} New Content Element wizard.`);
     }
 
     await item.click();
@@ -320,6 +324,49 @@ export class BaseTypo3Adapter implements Typo3Adapter {
     }
     await formFrame.waitForLoadState("networkidle").catch(() => {});
     await assertNoSiteError(formFrame, null);
+    return formFrame;
+  }
+
+  async openNewContentEditForm(page: Page, contentFrame: Frame, pageUid: number, ctype: string, listType?: string | null): Promise<Frame> {
+    await page.keyboard.press("Escape").catch(() => {});
+    const current = new URL(contentFrame.url(), page.url());
+    const index = current.pathname.indexOf("/typo3/");
+    const prefix = index >= 0 ? current.pathname.slice(0, index) : "";
+    const url = new URL(prefix + "/typo3/record/edit", current.origin);
+    url.searchParams.set("edit[tt_content][" + pageUid + "]", "new");
+    url.searchParams.set("defVals[tt_content][CType]", ctype);
+    url.searchParams.set("defVals[tt_content][colPos]", "0");
+    if (listType) url.searchParams.set("defVals[tt_content][list_type]", listType);
+    url.searchParams.set("returnUrl", contentFrame.url());
+
+    // Open through the top-level backend so TYPO3 loads the form into its normal content iframe.
+    const response = await page.goto(url.href, { waitUntil: "networkidle", timeout: 20000 });
+    const deadline = Date.now() + 15000;
+    let formFrame: Frame | null = null;
+    while (Date.now() < deadline && !formFrame) {
+      for (const frame of page.frames()) {
+        if (!frame.url().includes("/typo3/record/edit")) continue;
+        if (await frame.locator(this.selectors.formSaveButton).first().isVisible().catch(() => false)) {
+          formFrame = frame;
+          break;
+        }
+      }
+      if (!formFrame) await page.waitForTimeout(250);
+    }
+    if (!formFrame) {
+      for (const frame of page.frames()) await assertNoSiteError(frame, null);
+      throw new Error("Could not open the direct record edit form for " + ctype + ". Browser frames: " +
+        page.frames().map((f) => { try { return new URL(f.url()).pathname; } catch { return f.url(); } }).join(", "));
+    }
+    await assertNoSiteError(formFrame, response);
+
+    const actual = await formFrame.evaluate(() => {
+      const el = document.querySelector('[data-formengine-input-name$="[CType]"]') as HTMLInputElement | HTMLSelectElement | null;
+      return el ? el.value : null;
+    }).catch(() => null);
+    if (actual !== null && actual !== ctype) {
+      throw new Error("The direct edit form opened CType " + actual + " instead of " + ctype + ".");
+    }
     return formFrame;
   }
 

@@ -262,6 +262,13 @@ export function renderQaHtmlReport(result: QaRunResult): string {
     <div class="kpi"><div class="label">Blocked</div><div class="val">${result.summary.blocked}</div></div>
   </div>
 
+  ${result.unavailable && result.unavailable.length > 0 ? `<div class="card">
+    <h2>Not available on this page</h2>
+    <ul>
+      ${result.unavailable.map((item) => `<li><code>${esc(item.name)}</code> (${esc(item.type.replace("_", " "))}) — ${esc(item.reason)}</li>`).join("")}
+    </ul>
+  </div>` : ""}
+
   <div class="card">
     <h2>Coverage</h2>
     <p><strong>Tested Content Elements:</strong> ${esc(result.testedCTypes.join(", ") || "None")}</p>

@@ -42,6 +42,7 @@ program
   .option("--dry-run", "Preview without writing to TYPO3")
   .option("--role <role>", "Backend role to test with: admin (QA_BE_*) | editor (QA_EDITOR_*)", "admin")
   .option("--create-user", "If login fails, create the QA backend user non-interactively (approved hosts with CLI only)")
+  .option("--force-hidden", "Create hidden but allowed content elements through the record edit form")
   .option("-o, --out-dir <dir>", "Output directory")
   .action(async (instructionArg: string | undefined, opts) => {
     const wholeTesting = Boolean(opts.all);
@@ -50,6 +51,7 @@ program
       (wholeTesting ? "Test everything (whole testing)" : "Test standard content elements");
 
     const config = loadConfig({
+      ...(opts.forceHidden ? { forceHidden: true } : {}),
       ...(opts.url ? { baseUrl: opts.url } : {}),
       ...(opts.cli !== undefined ? { typo3Cli: opts.cli } : {}),
       ...(opts.uiFallback ? { typo3Cli: "" } : {}),
@@ -339,6 +341,7 @@ program
   .option("-u, --url <url>", "Target TYPO3 base URL")
   .option("--cli <cmd>", "TYPO3 CLI command prefix")
   .option("--be-user <user>", "Backend username for permissions / UI fallback")
+  .option("--pid <pid>", "QA parent page UID used to resolve page TSconfig")
   .option("--ui-fallback", "Force Playwright backend UI discovery")
   .option("-o, --out <file>", "Output JSON path", "qa-reports/discovery.json")
   .action(async (opts) => {
@@ -346,6 +349,7 @@ program
       ...(opts.url ? { baseUrl: opts.url } : {}),
       ...(opts.cli !== undefined ? { typo3Cli: opts.cli } : {}),
       ...(opts.beUser ? { beUser: opts.beUser } : {}),
+      ...(opts.pid ? { parentPid: String(opts.pid) } : {}),
     });
     const outFile = resolve(opts.out);
     const discovery = await runDiscover({
@@ -367,10 +371,11 @@ program
   .option("--all", "Whole testing plan (CEs + plugins + record tables + modules)")
   .option("--provider <mode>", "Optional AI provider override: rules | auto | grok | cursor")
   .option("--from-file <file>", "Load and validate a TestPlan JSON written by host agent or human")
+  .option("--force-hidden", "Plan hidden but allowed content elements through the record edit form")
   .option("--max-cases <n>", "Maximum test cases for rule-based planner")
   .option("-o, --out <file>", "Output TestPlan JSON path", "qa-reports/plan.json")
   .action(async (opts) => {
-    const config = loadConfig({ ...(opts.provider ? { aiProvider: opts.provider } : {}) });
+    const config = loadConfig({ ...(opts.provider ? { aiProvider: opts.provider } : {}), ...(opts.forceHidden ? { forceHidden: true } : {}) });
     const discovery = opts.fromFile
       ? undefined
       : ((): Discovery => { const r = parseDiscoveryLenient(JSON.parse(readFileSync(resolve(opts.discover), "utf8"))); logDiscoveryWarnings(r.warnings); return r.discovery; })();
@@ -396,10 +401,12 @@ program
   .option("--cli <cmd>", "TYPO3 CLI command prefix")
   .option("--run-id <id>", "Explicit run ID tag")
   .option("--dry-run", "Simulate without writing to TYPO3")
+  .option("--force-hidden", "Create hidden but allowed content elements through the record edit form")
   .option("--trace", "Record Playwright trace.zip")
   .option("-o, --out-dir <dir>", "Output directory")
   .action(async (opts) => {
     const config = loadConfig({
+      ...(opts.forceHidden ? { forceHidden: true } : {}),
       ...(opts.url ? { baseUrl: opts.url } : {}),
       ...(opts.cli !== undefined ? { typo3Cli: opts.cli } : {}),
       ...(opts.dryRun ? { dryRun: true } : {}),

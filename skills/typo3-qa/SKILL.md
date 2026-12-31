@@ -30,7 +30,7 @@ Read what the user asked. It can be anything: a content element, a record, a mod
 ```bash
 npx qa-agent discover --out qa-reports/discovery.json
 ```
-Read `discovery.json` to see the content elements, plugins, record tables and modules that exist.
+Read `discovery.json` to see the content elements, plugins, record tables and modules that exist. Pass `--pid <uid>` to check availability under a specific QA parent page. Only plan items available there; see `references/plan-schema.md`.
 
 ## Step 4: Write the plan
 Write `qa-reports/plan.json` yourself. Follow `references/plan-schema.md`. See `references/examples.md` for examples.
@@ -52,6 +52,7 @@ If the plan is rejected, read the error, fix the plan, and run it again.
 Read `results.json` in the run folder. Tell the user in plain language:
 - how many checks passed and failed,
 - what failed and why,
+- items that are not available on this page,
 - the path to `report.html`.
 
 ## Step 7: Clean up

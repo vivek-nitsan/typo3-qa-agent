@@ -27,6 +27,7 @@ export interface QaConfig {
   parentPid?: string;
   /** Site identifier or site base URL. */
   site?: string;
+  forceHidden?: boolean;
 }
 
 const DEFAULT_ALLOWED_HOSTS = ["localhost", "127.0.0.1", "::1", "*.ddev.site", "*.local"];
@@ -70,6 +71,7 @@ export function loadConfig(overrides: Partial<QaConfig> = {}): QaConfig {
     projectDir: overrides.projectDir ?? (process.env.QA_PROJECT_DIR ?? "").trim(),
     parentPid: overrides.parentPid ?? (process.env.QA_PARENT_PID ?? "").trim(),
     site: overrides.site ?? (process.env.QA_SITE ?? "").trim(),
+    forceHidden: overrides.forceHidden ?? false,
   };
 }
 

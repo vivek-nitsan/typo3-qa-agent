@@ -9,6 +9,7 @@ use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use TYPO3\CMS\Backend\Module\ModuleRegistry;
+use Nitsan\QaAgent\PageAvailability;
 use TYPO3\CMS\Core\Core\Environment;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Information\Typo3Version;
@@ -47,7 +48,8 @@ final class DiscoverCommand extends Command
         $this
             ->setDescription('Discover TYPO3 version, sites, CTypes, plugins, FlexForms, TCA record tables, extensions, modules, and optional BE user permissions')
             ->addOption('json', null, InputOption::VALUE_NONE, 'Output result as JSON (default)')
-            ->addOption('user', 'u', InputOption::VALUE_OPTIONAL, 'Backend username to inspect permissions for');
+            ->addOption('user', 'u', InputOption::VALUE_OPTIONAL, 'Backend username to inspect permissions for')
+            ->addOption('pid', 'p', InputOption::VALUE_OPTIONAL, 'QA parent page UID used to resolve page TSconfig (default: first site root)');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
@@ -99,6 +101,8 @@ final class DiscoverCommand extends Command
         if (is_string($username) && $username !== '') {
             $data['userPermissions'] = $this->discoverUserPermissions($username);
         }
+
+        $data = GeneralUtility::makeInstance(PageAvailability::class)->add($data, $input->getOption('pid'));
 
         // String fields must never be null (e.g. an extension without a title in composer.json / ext_emconf.php).
         $data = $this->normalizeStrings($data);
