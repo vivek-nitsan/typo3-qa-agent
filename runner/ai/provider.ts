@@ -27,17 +27,11 @@ export function resolveAiProvider(config: QaConfig): ResolvedProvider {
     if (!isCursorCliAvailable(config.cursorCliBin)) {
       throw new Error(`QA_AI_PROVIDER=cursor requested, but Cursor CLI ("${config.cursorCliBin}") was not found in PATH.`);
     }
-    return {
-      kind: "cursor",
-      displayName: "Cursor CLI",
-    };
+    return { kind: "cursor", displayName: "Cursor CLI" };
   }
 
   if (config.aiProvider === "rules") {
-    return {
-      kind: "rules",
-      displayName: "Rule-based",
-    };
+    return { kind: "rules", displayName: "Rule-based" };
   }
 
   // auto mode: Grok if key is set -> Cursor CLI if available -> Rules
@@ -51,23 +45,17 @@ export function resolveAiProvider(config: QaConfig): ResolvedProvider {
   }
 
   if (isCursorCliAvailable(config.cursorCliBin)) {
-    return {
-      kind: "cursor",
-      displayName: "Cursor CLI",
-    };
+    return { kind: "cursor", displayName: "Cursor CLI" };
   }
 
-  return {
-    kind: "rules",
-    displayName: "Rule-based",
-  };
+  return { kind: "rules", displayName: "Rule-based" };
 }
 
 export async function buildTestPlan(
   discovery: Discovery,
   instruction: string,
   config: QaConfig,
-  options: { maxCases?: number } = {},
+  options: { maxCases?: number; wholeTesting?: boolean } = {},
 ): Promise<TestPlan> {
   const resolved = resolveAiProvider(config);
 
@@ -110,9 +98,7 @@ export async function buildCompareVerdict(
   }
 
   if (resolved.kind === "cursor") {
-    const verdict = classifyCompareWithCursorCli(input, {
-      bin: config.cursorCliBin,
-    });
+    const verdict = classifyCompareWithCursorCli(input, { bin: config.cursorCliBin });
     return { verdict, providerLabel: resolved.displayName };
   }
 

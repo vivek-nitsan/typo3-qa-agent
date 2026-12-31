@@ -22,6 +22,8 @@ export const FieldSchema = z.object({
   maxitems: z.union([z.number(), z.string()]).nullable().optional(),
   default: z.unknown().nullable().optional(),
   enableRichtext: z.boolean().default(false),
+  foreignTable: z.string().nullable().optional(),
+  allowed: z.string().nullable().optional(),
   items: z.array(FieldItemSchema).default([]),
   sheet: z.string().optional(),
 });
@@ -43,6 +45,28 @@ export const PluginSchema = z.object({
   listType: z.string().nullable().optional(),
   label: z.string(),
   flexFormFields: z.array(FieldSchema).default([]),
+});
+
+export const RecordTableCtrlSchema = z.object({
+  label: z.string().default("uid"),
+  labelAlt: z.string().nullable().optional(),
+  type: z.string().nullable().optional(),
+  hiddenField: z.string().nullable().optional(),
+  deleteField: z.string().nullable().optional(),
+  sortby: z.string().nullable().optional(),
+  rootLevel: z.number().default(0),
+  hideTable: z.boolean().default(false),
+  ignorePageTypeRestriction: z.boolean().default(false),
+});
+
+export const RecordTableSchema = z.object({
+  table: z.string(),
+  title: z.string(),
+  isCustom: z.boolean().default(true),
+  ctrl: RecordTableCtrlSchema,
+  storage: z.enum(["root", "any_page_or_folder", "sysfolder"]).default("sysfolder"),
+  typeKeys: z.array(z.string()).default([]),
+  fields: z.array(FieldSchema).default([]),
 });
 
 export const SiteLanguageSchema = z.object({
@@ -77,7 +101,7 @@ export const ModuleSchema = z.object({
 });
 
 export const DiscoverySchema = z.object({
-  schemaVersion: z.string().default("1.0"),
+  schemaVersion: z.string().default("1.1"),
   discoveredAt: z.string(),
   source: z.enum(["cli", "ui-fallback"]).optional(),
   typo3Version: z.string(),
@@ -88,6 +112,7 @@ export const DiscoverySchema = z.object({
   sites: z.array(SiteSchema).default([]),
   contentElements: z.array(ContentElementSchema).default([]),
   plugins: z.array(PluginSchema).default([]),
+  recordTables: z.array(RecordTableSchema).default([]),
   extensions: z.array(ExtensionSchema).default([]),
   modules: z.array(ModuleSchema).default([]),
   userPermissions: z.record(z.unknown()).nullable().optional(),
@@ -97,6 +122,7 @@ export type Discovery = z.infer<typeof DiscoverySchema>;
 export type FieldDef = z.infer<typeof FieldSchema>;
 export type ContentElementDef = z.infer<typeof ContentElementSchema>;
 export type PluginDef = z.infer<typeof PluginSchema>;
+export type RecordTableDef = z.infer<typeof RecordTableSchema>;
 
 // ==========================================
 // 2. Test Plan Schema (output of plan)
@@ -108,14 +134,19 @@ export const TestActionSchema = z.enum([
   "hide_unhide",
   "delete",
   "verify_frontend",
+  "smoke_module",
 ]);
 
 export const TestCaseSchema = z.object({
   id: z.string(),
   name: z.string(),
-  category: z.enum(["positive", "negative", "edge", "plugin", "lifecycle"]),
-  targetType: z.enum(["content_element", "plugin"]),
-  ctype: z.string(),
+  category: z.enum(["positive", "negative", "edge", "plugin", "lifecycle", "record", "module"]),
+  targetType: z.enum(["content_element", "plugin", "record", "module"]),
+  ctype: z.string().default(""),
+  table: z.string().optional(),
+  labelField: z.string().optional(),
+  hiddenField: z.string().nullable().optional(),
+  moduleIdentifier: z.string().optional(),
   listType: z.string().nullable().optional(),
   wizardGroup: z.string().optional(),
   description: z.string(),
@@ -124,12 +155,14 @@ export const TestCaseSchema = z.object({
   actions: z.array(TestActionSchema).default(["create", "verify_frontend"]),
   expectSaveSuccess: z.boolean().default(true),
   expectedFrontendText: z.array(z.string()).default([]),
+  verifyWithPluginCtype: z.string().optional(),
 });
 
 export const TestPlanSchema = z.object({
-  schemaVersion: z.string().default("1.0"),
+  schemaVersion: z.string().default("1.1"),
   generatedAt: z.string(),
   instruction: z.string(),
+  wholeTesting: z.boolean().default(false),
   aiProvider: z.string(),
   aiModel: z.string().optional(),
   typo3Version: z.string(),
@@ -161,7 +194,10 @@ export const TestCaseResultSchema = z.object({
   id: z.string(),
   name: z.string(),
   category: z.string(),
-  ctype: z.string(),
+  targetType: z.enum(["content_element", "plugin", "record", "module"]).default("content_element"),
+  ctype: z.string().default(""),
+  table: z.string().optional(),
+  moduleIdentifier: z.string().optional(),
   status: z.enum(["passed", "failed", "skipped", "blocked"]),
   durationMs: z.number(),
   recordUid: z.number().nullable().optional(),
@@ -175,7 +211,7 @@ export const TestCaseResultSchema = z.object({
 });
 
 export const QaRunResultSchema = z.object({
-  schemaVersion: z.string().default("1.0"),
+  schemaVersion: z.string().default("1.1"),
   mode: z.literal("qa"),
   runId: z.string(),
   startedAt: z.string(),
@@ -187,8 +223,11 @@ export const QaRunResultSchema = z.object({
   aiProvider: z.string(),
   aiModel: z.string().optional(),
   instruction: z.string(),
+  wholeTesting: z.boolean().default(false),
   qaPageUid: z.number().nullable(),
   qaPageUrl: z.string().nullable(),
+  qaFolderUid: z.number().nullable().optional(),
+  manifestPath: z.string().nullable().optional(),
   dryRun: z.boolean().default(false),
   summary: z.object({
     total: z.number(),
@@ -199,9 +238,12 @@ export const QaRunResultSchema = z.object({
   }),
   testedCTypes: z.array(z.string()).default([]),
   testedPlugins: z.array(z.string()).default([]),
+  testedTables: z.array(z.string()).default([]),
   testedModules: z.array(z.string()).default([]),
   results: z.array(TestCaseResultSchema),
   issues: z.array(IssueSchema),
+  codeCheck: z.lazy(() => CodeCheckResultSchema).optional(),
+  a11y: z.array(z.lazy(() => A11yResultSchema)).optional(),
 });
 
 export type QaIssue = z.infer<typeof IssueSchema>;
@@ -292,6 +334,7 @@ export const CompareResultSchema = z.object({
   changelogNotes: z.array(z.string()).default([]),
   inventoryDiff: InventoryDiffSchema.optional(),
   pages: z.array(PageCompareSchema),
+  a11y: z.array(z.lazy(() => A11yResultSchema)).optional(),
   verdict: CompareVerdictSchema,
 });
 
@@ -299,3 +342,85 @@ export type PageCompare = z.infer<typeof PageCompareSchema>;
 export type InventoryDiff = z.infer<typeof InventoryDiffSchema>;
 export type CompareVerdict = z.infer<typeof CompareVerdictSchema>;
 export type CompareResult = z.infer<typeof CompareResultSchema>;
+
+// ==========================================
+// 5. Optional Code Quality Check Schema
+// ==========================================
+
+export const EscapedMutantSchema = z.object({
+  file: z.string(),
+  line: z.number(),
+  mutator: z.string(),
+  diff: z.string(),
+});
+
+export const CodeToolStatusSchema = z.enum(["passed", "failed", "skipped"]);
+
+export const CodeCheckResultSchema = z.object({
+  schemaVersion: z.string().default("1.0"),
+  mode: z.literal("code").default("code"),
+  runId: z.string(),
+  checkedAt: z.string(),
+  extensionPath: z.string(),
+  phpstan: z.object({
+    status: CodeToolStatusSchema,
+    level: z.string().optional(),
+    errorCount: z.number().default(0),
+    messages: z.array(z.string()).default([]),
+    reason: z.string().optional(),
+    installHint: z.string().optional(),
+  }),
+  phpunit: z.object({
+    status: CodeToolStatusSchema,
+    tests: z.number().default(0),
+    assertions: z.number().default(0),
+    failures: z.number().default(0),
+    summary: z.string().default(""),
+    reason: z.string().optional(),
+    installHint: z.string().optional(),
+  }),
+  infection: z.object({
+    status: CodeToolStatusSchema,
+    coverageDriver: z.string().nullable().optional(),
+    msi: z.number().nullable().optional(),
+    coveredMsi: z.number().nullable().optional(),
+    totalMutants: z.number().default(0),
+    killed: z.number().default(0),
+    escaped: z.number().default(0),
+    timedOut: z.number().default(0),
+    notCovered: z.number().default(0),
+    escapedMutants: z.array(EscapedMutantSchema).default([]),
+    reason: z.string().optional(),
+    installHint: z.string().optional(),
+  }),
+});
+
+export type CodeCheckResult = z.infer<typeof CodeCheckResultSchema>;
+export type EscapedMutant = z.infer<typeof EscapedMutantSchema>;
+
+// ==========================================
+// 6. Accessibility (axe-core) Schema
+// ==========================================
+
+export const A11yViolationSchema = z.object({
+  id: z.string(),
+  impact: z.enum(["critical", "serious", "moderate", "minor"]),
+  description: z.string(),
+  helpUrl: z.string(),
+  nodes: z.number(),
+});
+
+export const A11yResultSchema = z.object({
+  url: z.string(),
+  totalViolations: z.number(),
+  byImpact: z.object({
+    critical: z.number(),
+    serious: z.number(),
+    moderate: z.number(),
+    minor: z.number(),
+  }),
+  violations: z.array(A11yViolationSchema).default([]),
+  error: z.string().optional(),
+});
+
+export type A11yResult = z.infer<typeof A11yResultSchema>;

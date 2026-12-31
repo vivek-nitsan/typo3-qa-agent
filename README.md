@@ -1,154 +1,133 @@
-# TYPO3 Backend QA/QC Agent
+# TYPO3 QA Agent
 
-An autonomous TYPO3 Backend QA/QC Agent and Upgrade Comparison tool built with a companion TYPO3 extension (`nitsan/typo3-qa-agent`), Playwright + TypeScript runner, and **dual AI support for xAI Grok and Cursor (IDE Skill + Headless CLI)**, plus a deterministic rule-based fallback.
+Autonomous QA/QC testing and upgrade comparison for **TYPO3 v12, v13, and v14** — covering Content Elements, Plugins (FlexForms), any TCA Record Table (News, `tt_address`, custom `tx_*`), Backend Modules, Frontend verification, and optional PHP code quality (PHPStan, PHPUnit, Infection).
 
-## What It Does
-
-1. **Mode 1 — Autonomous QA Test Run**
-   - Discovers TYPO3 version, PHP version, sites/languages, all core & custom Content Elements (with TCA fields, validation rules, required/min/max/items), plugins (both legacy `list_type` and modern `CType` with FlexForm XML parsed into fields), installed extensions, backend modules, and optional BE user permissions.
-   - Generates positive, edge-case, plugin, and full CRUD lifecycle test plans from natural-language instructions (e.g. *"Test all content elements"*, *"Test the News extension"*, *"Verify all custom content elements"*).
-   - Logs into the real TYPO3 backend, creates an isolated page tagged `[QA-AGENT <runId>]`, drives the real New Content Element Wizard and FormEngine, verifies flash messages, DB values, and frontend rendering, captures screenshots/console/network/PHP errors, and cleans up all tagged test records.
-2. **Mode 2 — Upgrade & Version Comparison (Any Two TYPO3 Versions)**
-   - Compares **any source version against any target version** (e.g. v12 → v14, v13 → v14, or the same version before/after an extension update).
-   - Treats the baseline as **strictly read-only**, crawls frontend pages (`sitemap.xml` or internal links), runs `pixelmatch` visual screenshot diffs, normalized text/DOM diffs, HTTP/console/network error diffs, and discovery inventory diffs (including `list_type` → `CType` plugin migrations).
-   - Produces a parity score (0–100%), prioritized `P0/P1/P2` fix list, side-by-side HTML diff report, and verdict (`matches`, `matches with minor differences`, or `regressions found`).
-
-## AI Providers (Grok + Cursor + Rules)
-
-Choose via `QA_AI_PROVIDER` in `.env` or `--provider`:
-
-| Provider | How it works | Env / Setup |
-| --- | --- | --- |
-| **Grok** (`grok`) | Default AI provider when `XAI_API_KEY` is set. Uses xAI's OpenAI-compatible API (`https://api.x.ai/v1`, default model `grok-4.7`). Also works with any OpenAI-compatible endpoint via `QA_AI_BASE_URL` + `QA_AI_API_KEY`. | `XAI_API_KEY=xai-...`<br>`QA_AI_MODEL=grok-4.7` |
-| **Cursor IDE** (Skill) | Inside Cursor IDE, `.cursor/skills/typo3-qa/SKILL.md` lets Cursor read `discovery.json`, write `plan.json` itself, and run `qa-agent plan --from-file` / `qa-agent compare --verdict-from-file` with **no API key needed**. | Open repo in Cursor IDE |
-| **Cursor CLI** (`cursor`) | Headless Cursor CLI (`cursor-agent -p ... --output-format json`, or `agent`). | Install `cursor-agent` and sign in |
-| **Rule-based** (`rules`) | Deterministic field-type-aware planner and upgrade diff classifier. Always works offline with no API key. | No setup required |
-| **Auto** (`auto`, default) | Uses **Grok** if `XAI_API_KEY` is set → else **Cursor CLI** if installed → else **Rule-based**. | `QA_AI_PROVIDER=auto` |
-
-Every generated HTML report clearly badges the provider and model used (e.g. `AI: Grok grok-4.7`, `AI: Cursor CLI`, `AI: Cursor IDE`, or `AI: Rule-based`).
-
-## Supported TYPO3 Versions
-
-- **TYPO3 v12.4** (adapter `runner/adapters/v12.ts`)
-- **TYPO3 v13.4** (adapter `runner/adapters/v13.ts` — verified live on TYPO3 13.4.42)
-- **TYPO3 v14.x** (adapter `runner/adapters/v14.ts` — verified live on TYPO3 14.3.14)
-- Changelog knowledge files (`runner/changelog/12-to-13.json`, `13-to-14.json`) chain automatically between any two major versions.
+**Zero API dependency by default:** works seamlessly out of the box with deterministic rules, or driven directly by your coding agent (**Cursor IDE, Cursor Cloud Agents, Grok, Claude Code**) via the portable Agent Skill.
 
 ---
 
-## Setup on a DDEV TYPO3 Project (e.g. `v14compo` / `v12compo`)
+## Quick Start (5 Steps)
 
-### 1. Install the companion extension via Composer path repository
+### 1. Install & Check Environment
+```bash
+npm install
+npx qa-agent doctor --fix
+```
+*(Or run `bash skills/typo3-qa/scripts/setup.sh`.)*
 
-From your DDEV TYPO3 project root (e.g. `/Users/nitsan/www/T3Planet/v14/v14compo`):
+### 2. Configure `.env`
+Edit `.env` (created by `doctor --fix`, never commit it):
+```dotenv
+QA_BASE_URL=https://v14compo.ddev.site
+QA_BE_USER=qa_bot
+QA_BE_PASSWORD=your-qa-password
+QA_TYPO3_CLI=ddev exec vendor/bin/typo3
+```
 
+### 3. (Optional, Recommended for Local DDEV) Install the Companion Extension
+From your DDEV TYPO3 project root:
 ```bash
 ddev composer config repositories.qa-agent '{"type": "path", "url": "/path/to/typo3-qa-agent/ns_qa_agent", "options": {"symlink": true}}'
 ddev composer require nitsan/typo3-qa-agent:@dev
 ddev exec vendor/bin/typo3 cache:flush
 ```
+*(No extension? Leave `QA_TYPO3_CLI` empty — the agent automatically falls back to backend UI discovery and UI manifest cleanup.)*
 
-Verify the companion CLI command works:
-
+### 4. Run Whole Testing (One Command)
 ```bash
-ddev exec vendor/bin/typo3 qa:discover --json | head -n 20
+npx qa-agent test --all
 ```
+Runs **Content Elements, Plugins, TCA Record Tables, Backend Modules smoke checks, and Frontend checks**, generates a self-contained HTML report with embedded screenshots, and cleans up all QA records automatically.
 
-### 2. Install the QA Agent Runner
-
-From the `typo3-qa-agent` repository root:
-
+### 5. Run Targeted Tests or Upgrade Comparisons
 ```bash
-npm install
-npx playwright install chromium
-cp .env.example .env
+# Content elements & plugins only (record tables run ONLY when asked)
+npx qa-agent test "test all content elements"
+npx qa-agent test "test the news extension"
+
+# TCA record tables (runs only when named or asked for)
+npx qa-agent test "test news records"
+npx qa-agent test "test tt_address"
+npx qa-agent test "test table tx_myext_item"
+npx qa-agent test "test all records"
+
+# Compare ANY two TYPO3 versions (baseline is strictly read-only)
+npx qa-agent compare https://v12compo.ddev.site https://v14compo.ddev.site
 ```
 
-### 3. Configure `.env`
-
-Edit `.env` (never commit it):
-
-```dotenv
-QA_BASE_URL=https://v14compo.ddev.site
-QA_BE_USER=qa_bot
-QA_BE_PASSWORD=your-dedicated-qa-password
-QA_TYPO3_CLI=ddev exec vendor/bin/typo3
-QA_ALLOWED_HOSTS=localhost,127.0.0.1,*.ddev.site
-
-# AI provider: auto | grok | cursor | rules
-QA_AI_PROVIDER=auto
-XAI_API_KEY=your-xai-api-key
-QA_AI_MODEL=grok-4.7
-```
-
-*(Create a dedicated backend user `qa_bot` in TYPO3 rather than using a personal admin password.)*
-
-### 4. Run Commands
-
-```bash
-# 1. Discover project structure (CTypes, plugins, FlexForms, extensions, modules)
-npx qa-agent discover --out qa-reports/discovery.json
-
-# 2. Generate a test plan (Grok / Cursor CLI / Rules, or --from-file from Cursor IDE)
-npx qa-agent plan -d qa-reports/discovery.json -i "Test all standard content elements and News plugin" -o qa-reports/plan.json
-
-# 3. Execute tests in the real backend & verify frontend (also writes HTML report)
-npx qa-agent run -p qa-reports/plan.json -d qa-reports/discovery.json --run-id demo01
-
-# 4. Clean up only records tagged [QA-AGENT demo01]
-npx qa-agent cleanup --run-id demo01 --hard
-
-# 5. Compare ANY two TYPO3 versions (baseline is strictly read-only)
-npx qa-agent compare \
-  --baseline https://v12compo.ddev.site \
-  --candidate https://v14compo.ddev.site \
-  --baseline-discover qa-reports/v12-discovery.json \
-  --candidate-discover qa-reports/v14-discovery.json \
-  --run-id v12-vs-v14
-
-# 6. Re-render a standalone HTML report from any results JSON
-npx qa-agent report -i qa-reports/qa-demo01/results.json -o qa-reports/custom-report.html
-```
-
-### Example Natural-Language Instructions
-
-- `"Test all available content elements."`
-- `"Test the News extension."`
-- `"Verify all custom content elements."`
-- `"Test text, bullets, and html content elements."`
+Pass `--keep` to skip cleanup and inspect the created QA page/records.
 
 ---
 
+## Add the Portable Skill to Any Project
+
+The canonical Agent Skill lives in `skills/typo3-qa/` (following the open Agent Skills format, with `.cursor/skills/typo3-qa` already linked in this repo). To use it in another TYPO3 repo:
+
+- **Cursor IDE / Cursor Cloud**: copy `skills/typo3-qa/` into `.cursor/skills/typo3-qa/`
+- **Claude Code**: copy `skills/typo3-qa/` into `.claude/skills/typo3-qa/`
+- **Generic Agent Skills hosts**: copy `skills/typo3-qa/` into `.agents/skills/typo3-qa/`
+
+Your coding agent reads `SKILL.md`, runs `setup.sh`, inspects `discovery.json`, writes custom test plans/verdicts with **no external API key**, and runs `qa-agent`.
+
+---
+
+## Cloud Agents & Staging Environments (No DDEV, No Extension)
+
+In cloud VMs (Cursor Cloud Agents, CI runners) where DDEV isn't present:
+1. Point `QA_BASE_URL` at a reachable staging URL and add its host to `QA_ALLOWED_HOSTS`.
+2. Leave `QA_TYPO3_CLI=` empty (or set it to an SSH command like `ssh user@staging "cd /var/www && vendor/bin/typo3"`).
+3. Run `npx qa-agent test --all` — headless Chromium is the default, UI discovery reads CEs, plugins, record tables, and modules straight from the backend, and UI manifest cleanup deletes every record created during the run.
+
+---
+
+## Optional Code Quality Check (PHPStan, PHPUnit, Infection)
+
+Runs **only when asked** — none of these tools are hard dependencies:
+```bash
+# Standalone extension check
+npx qa-agent code packages/my_extension
+
+# Include inside whole testing
+npx qa-agent test --all --code packages/my_extension
+```
+- **PHPStan**: uses the extension's `phpstan.neon` if present, else level 5 on `Classes/`.
+- **PHPUnit**: runs `Tests/` if present.
+- **Infection** (mutation testing): runs automatically when PHPUnit passes and PCOV, Xdebug, or phpdbg is installed; reports MSI, Covered MSI, and top escaped mutants. Skips cleanly with an install hint if missing:
+  ```bash
+  composer require --dev phpstan/phpstan saschaegerer/phpstan-typo3 phpunit/phpunit infection/infection
+  ```
+
+---
+
+### Accessibility (axe-core)
+Visited frontend pages during `test` and `compare` are automatically audited with `@axe-core/playwright` and violations are grouped by impact (`critical`, `serious`, `moderate`, `minor`) in the HTML report. Non-blocking warnings by default; pass `--a11y-strict` to fail on critical/serious violations.
+
+### Companion Skill (`lufox-digital/typo3-testing-skill`)
+Use [lufox-digital/typo3-testing-skill](https://github.com/lufox-digital/typo3-testing-skill) to write and improve an extension's unit/functional tests, and this agent for autonomous QA of a running site. Install it as an optional companion with `npx qa-agent doctor --with-testing-skill` (or `bash skills/typo3-qa/scripts/setup.sh --with-testing-skill`). If an extension has `Build/Scripts/runTests.sh`, `qa-agent code` uses it automatically; pass `--bootstrap-tests` to invoke `setup-testing.sh`.
+
 ## Safety Guardrails
+- **Host allowlist**: refuses writes unless host matches `QA_ALLOWED_HOSTS` (`localhost`, `127.0.0.1`, `*.ddev.site`, `*.local` by default).
+- **Production refusal**: refuses writes whenever `TYPO3_CONTEXT=Production`.
+- **Isolated & tagged**: every created page, sysfolder, CE, and record is tagged `[QA-AGENT <runId>]` and tracked in `qa-manifest.json`. Cleanup deletes only records from that run.
 
-- **Host allowlist**: Write operations (`run`, `qa:fixture`, `qa:cleanup`) are blocked unless the URL host matches `QA_ALLOWED_HOSTS` (defaults: `localhost`, `127.0.0.1`, `*.ddev.site`, `*.local`).
-- **Production refusal**: Both the Node runner and the PHP companion commands refuse writes when `TYPO3_CONTEXT=Production`.
-- **Tagged isolation**: Every created page and content element is tagged `[QA-AGENT <runId>]`. `cleanup` requires a `--run-id` and only deletes records carrying that exact tag.
-- **Dry-run mode**: Pass `--dry-run` to `run` or `cleanup` to preview actions without modifying the database.
-- **Secret redaction**: Passwords and API keys are loaded from `.env` only and stripped from logs and reports.
+---
 
-## Project Structure
+## Advanced
 
-```
-typo3-qa-agent/
-├── .cursor/skills/typo3-qa/    # Cursor IDE Agent Skill + helper script
-├── bin/qa-agent.mjs            # CLI executable entry
-├── ns_qa_agent/                # Companion TYPO3 extension (qa:discover, qa:fixture, qa:cleanup)
-├── runner/
-│   ├── ai/                     # Grok (xAI), Cursor CLI, Rule-based, Provider router
-│   ├── adapters/               # Version-aware selectors & helpers (v12, v13, v14)
-│   ├── changelog/              # Version step knowledge (12-to-13, 13-to-14)
-│   ├── qa/                     # discover, plan, run, cleanup
-│   ├── compare/                # crawl, pixel/text/inventory diff, compare orchestrator
-│   ├── report/                 # Self-contained HTML report generator
-│   ├── cli.ts                  # Commander CLI
-│   ├── config.ts               # .env loader, safety guards, redaction
-│   └── types.ts                # Zod schemas & TypeScript types
-└── tests/                      # Unit tests (AI providers, safety, changelog, HTML reports)
-```
+### Lower-Level Commands
+- `npx qa-agent discover --out qa-reports/discovery.json`
+- `npx qa-agent plan -d qa-reports/discovery.json -i "<instruction>" -o qa-reports/plan.json` (or `--from-file <plan.json>`)
+- `npx qa-agent run -p qa-reports/plan.json --run-id <id>`
+- `npx qa-agent report -i <results.json> -o <report.html>`
+- `npx qa-agent cleanup --run-id <id> [--manifest <qa-manifest.json>] [--hard]`
 
-## Running Unit Tests
+### Optional Headless AI Providers (Off by Default)
+By default `QA_AI_PROVIDER=rules` (zero API dependency). For headless CI runs where no host coding agent is present, you can optionally enable:
+- **xAI Grok**: set `QA_AI_PROVIDER=grok`, `XAI_API_KEY=...`, `QA_AI_MODEL=grok-4.7` (OpenAI-compatible at `https://api.x.ai/v1`, or override `QA_AI_BASE_URL`).
+- **Cursor CLI**: set `QA_AI_PROVIDER=cursor` (uses `cursor-agent -p ... --output-format json`).
+- **Auto**: set `QA_AI_PROVIDER=auto` (Grok if key set → Cursor CLI if installed → Rules).
 
+### Development & Unit Tests
 ```bash
 npm run typecheck
 npm test

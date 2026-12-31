@@ -45,6 +45,7 @@ const sampleDiscovery: Discovery = {
       ],
     },
   ],
+  recordTables: [],
   extensions: [],
   modules: [],
   userPermissions: null,

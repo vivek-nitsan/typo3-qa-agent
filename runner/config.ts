@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 
 dotenv.config();
 
-export type AiProviderMode = "auto" | "grok" | "cursor" | "rules";
+export type AiProviderMode = "rules" | "auto" | "grok" | "cursor";
 
 export interface QaConfig {
   baseUrl: string;
@@ -32,11 +32,13 @@ export function loadConfig(overrides: Partial<QaConfig> = {}): QaConfig {
 
   const allowedHosts = Array.from(new Set([...DEFAULT_ALLOWED_HOSTS, ...rawAllowed]));
 
-  const providerRaw = (overrides.aiProvider ?? process.env.QA_AI_PROVIDER ?? "auto").toLowerCase();
+  // Default to "rules" (zero API dependency; host coding agent writes plans via skill when desired).
+  // Optional headless providers: QA_AI_PROVIDER=grok|cursor|auto
+  const providerRaw = (overrides.aiProvider ?? process.env.QA_AI_PROVIDER ?? "rules").toLowerCase();
   const aiProvider: AiProviderMode =
     providerRaw === "grok" || providerRaw === "cursor" || providerRaw === "rules" || providerRaw === "auto"
       ? providerRaw
-      : "auto";
+      : "rules";
 
   const xaiApiKey = overrides.xaiApiKey ?? process.env.XAI_API_KEY ?? "";
   const aiApiKey = overrides.aiApiKey ?? process.env.QA_AI_API_KEY ?? xaiApiKey;
@@ -47,7 +49,7 @@ export function loadConfig(overrides: Partial<QaConfig> = {}): QaConfig {
     baseUrl: (overrides.baseUrl ?? process.env.QA_BASE_URL ?? "http://127.0.0.1:8114").replace(/\/+$/, ""),
     beUser: overrides.beUser ?? process.env.QA_BE_USER ?? "",
     bePassword: overrides.bePassword ?? process.env.QA_BE_PASSWORD ?? "",
-    typo3Cli: overrides.typo3Cli ?? process.env.QA_TYPO3_CLI ?? "",
+    typo3Cli: overrides.typo3Cli !== undefined ? overrides.typo3Cli : (process.env.QA_TYPO3_CLI ?? ""),
     allowedHosts,
     aiProvider,
     xaiApiKey,
@@ -61,10 +63,6 @@ export function loadConfig(overrides: Partial<QaConfig> = {}): QaConfig {
   };
 }
 
-/**
- * Checks whether a target URL hostname matches the configured allowlist patterns.
- * Supports exact hosts and leading wildcard subdomains like "*.ddev.site".
- */
 export function isHostAllowed(urlStr: string, allowedHosts: string[]): boolean {
   let hostname: string;
   try {
@@ -77,7 +75,7 @@ export function isHostAllowed(urlStr: string, allowedHosts: string[]): boolean {
     const pattern = rawPattern.trim().toLowerCase();
     if (!pattern) continue;
     if (pattern.startsWith("*.")) {
-      const suffix = pattern.slice(1); // ".ddev.site"
+      const suffix = pattern.slice(1);
       if (hostname.endsWith(suffix) && hostname.length > suffix.length) {
         return true;
       }
@@ -88,10 +86,6 @@ export function isHostAllowed(urlStr: string, allowedHosts: string[]): boolean {
   return false;
 }
 
-/**
- * Safety gate invoked before any write operation (run, fixture, cleanup).
- * Refuses if host is not allowlisted OR TYPO3 context is Production.
- */
 export function assertWriteAllowed(params: {
   url: string;
   allowedHosts: string[];
@@ -111,9 +105,6 @@ export function assertWriteAllowed(params: {
   }
 }
 
-/**
- * Redacts known secrets/passwords from any log or report string.
- */
 export function redactSecrets(text: string, secrets: string[]): string {
   let out = text;
   for (const secret of secrets) {

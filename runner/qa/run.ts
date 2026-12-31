@@ -1,176 +1,160 @@
+import { execSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { chromium, Page } from "playwright";
+import { join, resolve } from "node:path";
+import { chromium } from "playwright";
+import { runAxeAudit } from "../a11y/axe.js";
+import { detectPhpOrTypo3ErrorsInHtml } from "../adapters/base.js";
 import { getAdapterForVersion } from "../adapters/index.js";
-import { assertWriteAllowed, generateRunId, QaConfig, redactSecrets } from "../config.js";
-import { Discovery, QaIssue, QaRunResult, TestCase, TestCaseResult, TestPlan } from "../types.js";
-import { runTypo3Cli } from "./discover.js";
+import { assertWriteAllowed, QaConfig, redactSecrets } from "../config.js";
+import {
+  A11yResult,
+  Discovery,
+  QaIssue,
+  QaRunResult,
+  QaRunResultSchema,
+  TestCaseResult,
+  TestPlan,
+} from "../types.js";
 
 export interface RunOptions {
-  plan: TestPlan;
-  discovery?: Discovery;
   config: QaConfig;
-  runId?: string;
-  outDir?: string;
+  discovery?: Discovery;
+  plan: TestPlan;
+  runId: string;
+  outDir: string;
   recordTrace?: boolean;
+  a11yStrict?: boolean;
 }
 
-interface PageErrorCollector {
-  consoleErrors: string[];
-  failedRequests: string[];
-  reset(): void;
+export interface QaManifest {
+  runId: string;
+  baseUrl: string;
+  createdAt: string;
+  qaPageUid?: number;
+  qaFolderUid?: number;
+  records: { table: string; uid: number; pid: number }[];
 }
 
-function attachErrorCollector(page: Page, secrets: string[]): PageErrorCollector {
-  const consoleErrors: string[] = [];
-  const failedRequests: string[] = [];
-
-  page.on("console", (msg) => {
-    if (msg.type() === "error") {
-      consoleErrors.push(redactSecrets(msg.text(), secrets));
-    }
-  });
-  page.on("pageerror", (err) => {
-    consoleErrors.push(redactSecrets(`PageError: ${err.message}`, secrets));
-  });
-  page.on("response", (res) => {
-    if (res.status() >= 400 && !res.url().includes("favicon.ico")) {
-      failedRequests.push(`${res.status()} ${res.url()}`);
-    }
-  });
-
-  return {
-    consoleErrors,
-    failedRequests,
-    reset() {
-      consoleErrors.length = 0;
-      failedRequests.length = 0;
-    },
-  };
+function createFixtureViaCli(
+  cli: string,
+  action: "create-page" | "create-folder" | "create-ce",
+  runId: string,
+  extraArgs = "",
+): { uid: number; slug?: string } {
+  const cmd = `${cli} qa:fixture --action=${action} --run-id=${runId} ${extraArgs}`;
+  const raw = execSync(cmd, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  return JSON.parse(raw.slice(raw.indexOf("{"))) as { uid: number; slug?: string };
 }
 
-function createQaPageViaCli(cli: string, runId: string, rootPid: number): { uid: number; slug: string } | null {
+function verifyDbRow(cli: string, table: string, uid: number, runId: string): Record<string, unknown> | null {
   try {
-    const raw = runTypo3Cli(cli, [
-      "qa:fixture",
-      "--action=create-page",
-      `--run-id=${runId}`,
-      `--pid=${rootPid}`,
-      '--title="QA Automated Run"',
-    ]);
-    const start = raw.indexOf("{");
-    if (start < 0) return null;
-    const json = JSON.parse(raw.slice(start)) as { ok?: boolean; uid?: number; slug?: string };
-    if (json.ok && json.uid) {
-      return { uid: json.uid, slug: json.slug ?? `/qa-agent-${runId.toLowerCase()}` };
-    }
-  } catch {
-    // ignore
-  }
-  return null;
-}
-
-function verifyDbRecordViaCli(cli: string, table: string, uid: number): Record<string, unknown> | null {
-  try {
-    const raw = runTypo3Cli(cli, [
-      "qa:fixture",
-      "--action=verify",
-      `--table=${table}`,
-      `--uid=${uid}`,
-    ]);
-    const start = raw.indexOf("{");
-    if (start < 0) return null;
-    const json = JSON.parse(raw.slice(start)) as { ok?: boolean; record?: Record<string, unknown> };
-    return json.ok && json.record ? json.record : null;
+    const cmd = `${cli} qa:fixture --action=verify --run-id=${runId} --table=${table} --uid=${uid}`;
+    const raw = execSync(cmd, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const parsed = JSON.parse(raw.slice(raw.indexOf("{"))) as { record?: Record<string, unknown> | null; row?: Record<string, unknown> | null };
+    return parsed.record ?? parsed.row ?? null;
   } catch {
     return null;
   }
 }
 
 export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
-  const { plan, discovery, config } = options;
-  const runId = options.runId ?? generateRunId();
+  const { config, plan, runId } = options;
+  const discovery = options.discovery;
+  const majorVersion = discovery?.majorVersion ?? plan.majorVersion ?? 13;
+  const typo3Version = discovery?.typo3Version ?? plan.typo3Version ?? String(majorVersion);
+  const phpVersion = discovery?.phpVersion ?? "unknown";
   const startedAt = new Date().toISOString();
-  const secrets = [config.bePassword, config.xaiApiKey, config.aiApiKey].filter(Boolean);
 
-  // Safety gate: host allowlist + Production context refusal
-  assertWriteAllowed({
-    url: config.baseUrl,
-    allowedHosts: config.allowedHosts,
-    applicationContext: discovery?.applicationContext,
-    isProduction: discovery?.isProduction,
-  });
+  if (!config.dryRun) {
+    assertWriteAllowed({ url: config.baseUrl, allowedHosts: config.allowedHosts, applicationContext: discovery?.applicationContext, isProduction: discovery?.isProduction });
+  }
 
-  const outDir = resolve(options.outDir ?? config.outputDir, `qa-${runId}`);
-  const screensDir = resolve(outDir, "screenshots");
-  mkdirSync(screensDir, { recursive: true });
+  const outDir = resolve(options.outDir, `qa-${runId}`);
+  const shotsDir = join(outDir, "screenshots");
+  mkdirSync(shotsDir, { recursive: true });
 
-  // Dry-run mode: simulate without writing to TYPO3
+  const manifest: QaManifest = {
+    runId,
+    baseUrl: config.baseUrl,
+    createdAt: startedAt,
+    records: [],
+  };
+
   if (config.dryRun) {
     const skippedResults: TestCaseResult[] = plan.testCases.map((tc) => ({
       id: tc.id,
       name: tc.name,
       category: tc.category,
+      targetType: tc.targetType,
       ctype: tc.ctype,
+      table: tc.table,
+      moduleIdentifier: tc.moduleIdentifier,
       status: "skipped",
       durationMs: 0,
-      details: `[DRY-RUN] Would execute actions [${tc.actions.join(", ")}] on CType "${tc.ctype}".`,
+      details: "Dry-run mode: no writes performed.",
       consoleErrors: [],
       failedRequests: [],
       phpErrors: [],
       screenshots: [],
       issues: [],
     }));
-    const dryResult: QaRunResult = {
+    const dryRes: QaRunResult = {
       schemaVersion: "1.0",
       mode: "qa",
       runId,
       startedAt,
       finishedAt: new Date().toISOString(),
       baseUrl: config.baseUrl,
-      typo3Version: plan.typo3Version,
-      majorVersion: plan.majorVersion,
-      phpVersion: discovery?.phpVersion ?? "unknown",
+      typo3Version,
+      majorVersion,
+      phpVersion,
       aiProvider: plan.aiProvider,
       aiModel: plan.aiModel,
       instruction: plan.instruction,
+      wholeTesting: plan.wholeTesting,
+      dryRun: true,
       qaPageUid: null,
       qaPageUrl: null,
-      dryRun: true,
-      summary: { total: skippedResults.length, passed: 0, failed: 0, skipped: skippedResults.length, blocked: 0 },
       testedCTypes: [],
       testedPlugins: [],
+      testedTables: [],
       testedModules: [],
+      summary: { total: skippedResults.length, passed: 0, failed: 0, skipped: skippedResults.length, blocked: 0 },
       results: skippedResults,
       issues: [],
     };
-    writeFileSync(resolve(outDir, "results.json"), JSON.stringify(dryResult, null, 2), "utf8");
-    return dryResult;
+    writeFileSync(join(outDir, "results.json"), JSON.stringify(dryRes, null, 2), "utf8");
+    return QaRunResultSchema.parse(dryRes);
   }
 
-  if (!config.beUser || !config.bePassword) {
-    throw new Error("QA_BE_USER and QA_BE_PASSWORD must be set in .env or CLI flags.");
-  }
+  const hasCeOrPluginTests = plan.testCases.some(
+    (tc) => tc.targetType === "content_element" || tc.targetType === "plugin",
+  );
+  const hasRecordTests = plan.testCases.some((tc) => tc.targetType === "record");
 
-  const adapter = getAdapterForVersion(plan.majorVersion);
-  const rootPid = plan.rootPageId || discovery?.sites[0]?.rootPageId || 1;
-  let qaPageUid: number | null = null;
-  let qaPageSlug = `/?id=${rootPid}`;
+  let qaPageUid = 1;
+  let qaPageSlug = "/";
+  let qaFolderUid = 1;
 
   if (config.typo3Cli) {
-    const created = createQaPageViaCli(config.typo3Cli, runId, rootPid);
-    if (created) {
-      qaPageUid = created.uid;
-      qaPageSlug = created.slug;
+    if (hasCeOrPluginTests) {
+      const pageRes = createFixtureViaCli(config.typo3Cli, "create-page", runId, "--pid=1");
+      qaPageUid = pageRes.uid;
+      qaPageSlug = pageRes.slug || `/qa-agent-${runId}`;
+      manifest.qaPageUid = qaPageUid;
+      manifest.records.push({ table: "pages", uid: qaPageUid, pid: 1 });
+    }
+    if (hasRecordTests) {
+      const folderRes = createFixtureViaCli(config.typo3Cli, "create-folder", runId, "--pid=1");
+      qaFolderUid = folderRes.uid;
+      manifest.qaFolderUid = qaFolderUid;
+      manifest.records.push({ table: "pages", uid: qaFolderUid, pid: 1 });
     }
   }
-  if (qaPageUid === null) {
-    qaPageUid = rootPid;
-  }
 
-  const qaPageUrl = qaPageSlug.startsWith("/")
-    ? `${config.baseUrl}${qaPageSlug}`
-    : `${config.baseUrl}/?id=${qaPageUid}`;
+  const qaPageUrl = `${config.baseUrl}${qaPageSlug.startsWith("/") ? qaPageSlug : "/" + qaPageSlug}`;
+  const adapter = getAdapterForVersion(majorVersion);
+  const secrets = [config.bePassword, config.xaiApiKey].filter((s): s is string => Boolean(s));
 
   const browser = await chromium.launch({ headless: config.headless });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -180,260 +164,373 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
 
   const bePage = await context.newPage();
   const fePage = await context.newPage();
-  const beErrors = attachErrorCollector(bePage, secrets);
-  const feErrors = attachErrorCollector(fePage, secrets);
 
   const results: TestCaseResult[] = [];
   const allIssues: QaIssue[] = [];
   const testedCTypes = new Set<string>();
   const testedPlugins = new Set<string>();
+  const testedTables = new Set<string>();
+  const testedModules = new Set<string>();
+  const a11yResults: A11yResult[] = [];
 
   try {
     await adapter.login(bePage, config.baseUrl, config.beUser, config.bePassword);
-    const tag = `[QA-AGENT ${runId}]`;
 
     for (const tc of plan.testCases) {
       const tcStart = Date.now();
-      beErrors.reset();
-      feErrors.reset();
-      const tcIssues: QaIssue[] = [];
+      const consoleErrors: string[] = [];
+      const failedRequests: string[] = [];
       const tcScreenshots: string[] = [];
-      const phpErrors: string[] = [];
-      let recordUid: number | null = null;
-      let status: TestCaseResult["status"] = "passed";
-      const detailsParts: string[] = [];
+      const tcIssues: QaIssue[] = [];
 
-      if (tc.targetType === "plugin") testedPlugins.add(tc.ctype);
-      else testedCTypes.add(tc.ctype);
+      const onConsole = (msg: { type: () => string; text: () => string }) => {
+        if (msg.type() === "error") consoleErrors.push(redactSecrets(msg.text(), secrets));
+      };
+      const onResponse = (res: { status: () => number; url: () => string }) => {
+        if (res.status() >= 400 && !res.url().includes("favicon.ico")) {
+          failedRequests.push(`HTTP ${res.status()} ${res.url()}`);
+        }
+      };
+
+      bePage.on("console", onConsole);
+      bePage.on("response", onResponse);
+      fePage.on("console", onConsole);
+      fePage.on("response", onResponse);
+
+      let status: TestCaseResult["status"] = "passed";
+      let details = "";
+      let phpErrors: string[] = [];
 
       try {
-        // 1. Open Page module on isolated QA page
-        const pmFrame = await adapter.openPageModule(bePage, qaPageUid);
+        // ============================================================
+        // BRANCH 1: BACKEND MODULE SMOKE CHECK
+        // ============================================================
+        if (tc.targetType === "module" && tc.moduleIdentifier) {
+          testedModules.add(tc.moduleIdentifier);
+          await adapter.dismissUnsavedModalIfPresent(bePage);
+          const modRes = await adapter.openBackendModule(bePage, tc.moduleIdentifier);
+          phpErrors = modRes.phpErrors;
 
-        // 2. Open New Content Element wizard & pick target CType
-        const formFrame = await adapter.openNewContentWizard(bePage, pmFrame, tc.ctype, tc.wizardGroup);
-
-        // 3. Fill FormEngine fields (tag header with [QA-AGENT <runId>] for safe cleanup)
-        const taggedFields: Record<string, string | number | boolean> = { ...tc.fields };
-        const rawHeader = String(taggedFields.header ?? `QA ${tc.ctype}`);
-        taggedFields.header = rawHeader.includes(tag) ? rawHeader : `${tag} ${rawHeader}`;
-
-        for (const [fieldName, val] of Object.entries(taggedFields)) {
-          await adapter.fillFormField(formFrame, fieldName, val);
-        }
-
-        // 4. Fill FlexForm fields if plugin
-        for (const [ffName, ffVal] of Object.entries(tc.flexFormFields ?? {})) {
-          await adapter.fillFlexFormField(formFrame, ffName, ffVal);
-        }
-
-        // 5. Save via real FormEngine Save button
-        const saveRes = await adapter.saveForm(formFrame);
-        recordUid = saveRes.savedUid;
-        phpErrors.push(...saveRes.phpErrors);
-
-        const beShot = resolve(screensDir, `${tc.id}-backend.png`);
-        await bePage.screenshot({ path: beShot, fullPage: false });
-        tcScreenshots.push(beShot);
-
-        if (tc.expectSaveSuccess && (saveRes.flashErrors.length > 0 || saveRes.phpErrors.length > 0)) {
-          status = "failed";
-          tcIssues.push({
-            severity: "high",
-            title: `Save failed for ${tc.ctype}`,
-            testCaseId: tc.id,
-            expected: "Record saves cleanly with no TYPO3/PHP errors.",
-            actual: [...saveRes.flashErrors, ...saveRes.phpErrors].join("; "),
-            reproSteps: [
-              `Open Page module on page UID ${qaPageUid}`,
-              `Create content element "${tc.ctype}" via New Content Element wizard`,
-              `Fill fields and click Save`,
-            ],
-            screenshot: beShot,
-          });
-        } else {
-          detailsParts.push(`Created ${tc.ctype} (UID ${recordUid ?? "unknown"}) via FormEngine.`);
-        }
-
-        // 6. Optional DB-level verification via qa:fixture --action=verify
-        if (config.typo3Cli && recordUid) {
-          const dbRow = verifyDbRecordViaCli(config.typo3Cli, "tt_content", recordUid);
-          if (dbRow && String(dbRow.header ?? "") !== String(taggedFields.header)) {
+          if (!modRes.opened || phpErrors.length > 0) {
             status = "failed";
-            tcIssues.push({
-              severity: "high",
-              title: `Saved DB header mismatch for ${tc.ctype} (UID ${recordUid})`,
-              testCaseId: tc.id,
-              expected: String(taggedFields.header),
-              actual: String(dbRow.header ?? ""),
-              reproSteps: [`Create ${tc.ctype} with header "${taggedFields.header}"`, "Inspect tt_content DB row"],
-            });
-          } else if (dbRow) {
-            detailsParts.push("DB value verified.");
-          }
-        }
-
-        // 7. Frontend verification
-        if (tc.actions.includes("verify_frontend") && status !== "failed") {
-          const feResp = await fePage.goto(qaPageUrl, { waitUntil: "networkidle", timeout: 25000 });
-          const feStatus = feResp?.status() ?? 0;
-          const fePhpErrors = await adapter.detectErrorsOnPage(fePage);
-          phpErrors.push(...fePhpErrors);
-
-          const feShot = resolve(screensDir, `${tc.id}-frontend.png`);
-          await fePage.screenshot({ path: feShot, fullPage: true });
-          tcScreenshots.push(feShot);
-
-          const feBodyText = await fePage.locator("body").innerText().catch(() => "");
-
-          if (feStatus >= 400 || fePhpErrors.length > 0) {
-            status = "failed";
+            const shot = join(shotsDir, `${tc.id}-module-fail.png`);
+            await bePage.screenshot({ path: shot, fullPage: true });
+            tcScreenshots.push(shot);
             tcIssues.push({
               severity: "critical",
-              title: `Frontend error on ${qaPageUrl} after adding ${tc.ctype}`,
+              title: `Backend module "${tc.moduleIdentifier}" failed or rendered an exception`,
               testCaseId: tc.id,
-              expected: "HTTP 200 with no PHP/TYPO3 exceptions.",
-              actual: `HTTP ${feStatus}; errors: ${fePhpErrors.join("; ") || "none"}`,
-              reproSteps: [`Create ${tc.ctype} on page UID ${qaPageUid}`, `Open ${qaPageUrl}`],
-              screenshot: feShot,
+              expected: "Module opens without PHP/TYPO3 exceptions.",
+              actual: phpErrors.join(" | ") || "Module could not be opened",
+              reproSteps: [`Log into ${config.baseUrl}/typo3`, `Click module "${tc.moduleIdentifier}"`],
+              screenshot: shot,
             });
           } else {
-            for (const expected of tc.expectedFrontendText) {
-              if (expected && !feBodyText.includes(expected)) {
+            details = `Backend module "${tc.moduleIdentifier}" opened cleanly without PHP/TYPO3 exceptions.`;
+          }
+        }
+        // ============================================================
+        // BRANCH 2: GENERIC TCA RECORD TABLE TEST (News, tt_address, tx_*)
+        // ============================================================
+        else if (tc.targetType === "record" && tc.table) {
+          testedTables.add(tc.table);
+          const labelField = tc.labelField || "title";
+          const taggedFields: Record<string, string | boolean | number> = { ...tc.fields };
+          const tag = `[QA-AGENT ${runId}]`;
+          if (typeof taggedFields[labelField] === "string" && !String(taggedFields[labelField]).includes(tag)) {
+            taggedFields[labelField] = `${taggedFields[labelField]} ${tag}`;
+          } else if (taggedFields[labelField] === undefined) {
+            taggedFields[labelField] = `QA ${tc.table} ${tag}`;
+          }
+
+          await adapter.dismissUnsavedModalIfPresent(bePage);
+          const formFrame = await adapter.openNewRecordForm(bePage, tc.table, qaFolderUid);
+          for (const [fieldName, value] of Object.entries(taggedFields)) {
+            await adapter.fillFormField(formFrame, fieldName, value, tc.table);
+          }
+          const saveRes = await adapter.saveForm(formFrame, tc.table);
+          const createdUid = saveRes.savedUid;
+          phpErrors = [...saveRes.phpErrors];
+          if (createdUid) {
+            manifest.records.push({ table: tc.table, uid: createdUid, pid: qaFolderUid });
+          }
+
+          if (saveRes.flashErrors.length > 0 || phpErrors.length > 0 || (!createdUid && config.typo3Cli)) {
+            status = "failed";
+            const shot = join(shotsDir, `${tc.id}-record-fail.png`);
+            await bePage.screenshot({ path: shot, fullPage: true });
+            tcScreenshots.push(shot);
+            tcIssues.push({
+              severity: "high",
+              title: `Failed to save ${tc.table} record`,
+              testCaseId: tc.id,
+              expected: `Record in ${tc.table} saves without errors`,
+              actual: [...saveRes.flashErrors, ...phpErrors].join("; ") || "Form did not persist",
+              reproSteps: [
+                `Open List/Records module on folder PID ${qaFolderUid}`,
+                `Create new record in table ${tc.table}`,
+                `Fill fields and click Save`,
+              ],
+              screenshot: shot,
+            });
+          } else {
+            details = `Created ${tc.table} record${createdUid ? ` (UID ${createdUid})` : ""} via FormEngine.`;
+
+            if (createdUid && config.typo3Cli) {
+              const row = verifyDbRow(config.typo3Cli, tc.table, createdUid, runId);
+              if (!row) {
+                status = "failed";
+                tcIssues.push({
+                  severity: "high",
+                  title: `Saved ${tc.table} UID ${createdUid} not found in DB`,
+                  testCaseId: tc.id,
+                  expected: `Row ${createdUid} exists in ${tc.table}`,
+                  actual: "Row not found",
+                  reproSteps: [`Inspect ${tc.table} UID ${createdUid}`],
+                });
+              } else {
+                details += " DB row verified.";
+              }
+            }
+
+            // Edit pass: append "(edited)" to label field and save again
+            if (status === "passed" && typeof taggedFields[labelField] === "string") {
+              const editedLabel = `${taggedFields[labelField]} (edited)`;
+              await adapter.fillFormField(formFrame, labelField, editedLabel, tc.table);
+              const editSave = await adapter.saveForm(formFrame, tc.table);
+              if (editSave.flashErrors.length === 0 && editSave.phpErrors.length === 0) {
+                details += " Edit verified.";
+              } else {
                 status = "failed";
                 tcIssues.push({
                   severity: "medium",
-                  title: `Expected content missing on frontend for ${tc.ctype}`,
+                  title: `Failed to edit ${tc.table} UID ${createdUid ?? "?"}`,
                   testCaseId: tc.id,
-                  expected: `Frontend page contains "${expected}"`,
-                  actual: `Text not found in rendered frontend body (${feBodyText.length} chars).`,
-                  reproSteps: [`Create ${tc.ctype} with expected text "${expected}"`, `Open ${qaPageUrl}`],
-                  likelyCause: "Field not rendered by Fluid template or TypoScript rendering missing for this CType.",
-                  screenshot: feShot,
+                  expected: "Edited label saves cleanly",
+                  actual: [...editSave.flashErrors, ...editSave.phpErrors].join("; "),
+                  reproSteps: [`Edit ${labelField} on ${tc.table} UID ${createdUid ?? "?"} and Save`],
                 });
               }
             }
-            if (status === "passed") {
-              detailsParts.push(`Frontend verified (HTTP ${feStatus}).`);
+
+            await adapter.closeForm(formFrame);
+
+            if (status === "passed" && tc.verifyWithPluginCtype && config.typo3Cli) {
+              try {
+                const feResp = await fePage.goto(qaPageUrl, { waitUntil: "networkidle", timeout: 15000 });
+                const feStatus = feResp?.status() ?? 0;
+                if (feStatus < 400) details += ` Frontend checked (HTTP ${feStatus}).`;
+              } catch {
+                // Non-fatal
+              }
             }
           }
         }
+        // ============================================================
+        // BRANCH 3: CONTENT ELEMENT OR PLUGIN TEST (tt_content)
+        // ============================================================
+        else if (tc.ctype) {
+          if (tc.targetType === "plugin") testedPlugins.add(tc.ctype);
+          else testedCTypes.add(tc.ctype);
 
-        // 8. Edit lifecycle step (if requested)
-        if (tc.actions.includes("edit") && status === "passed") {
-          const editedHeader = `${taggedFields.header} [Edited]`;
-          await adapter.fillFormField(formFrame, "header", editedHeader);
-          const editSave = await adapter.saveForm(formFrame);
-          if (editSave.flashErrors.length > 0 || editSave.phpErrors.length > 0) {
+          const tag = `[QA-AGENT ${runId}]`;
+          const taggedFields: Record<string, string | boolean | number> = { ...tc.fields };
+          if (typeof taggedFields.header === "string" && !String(taggedFields.header).includes(tag)) {
+            taggedFields.header = `${taggedFields.header} ${tag}`;
+          } else if (taggedFields.header === undefined) {
+            taggedFields.header = `QA ${tc.ctype} ${tag}`;
+          }
+
+          await adapter.dismissUnsavedModalIfPresent(bePage);
+          const pageFrame = await adapter.openPageModule(bePage, qaPageUid);
+          const formFrame = await adapter.openNewContentWizard(bePage, pageFrame, tc.ctype, tc.wizardGroup);
+
+          for (const [fieldName, value] of Object.entries(taggedFields)) {
+            await adapter.fillFormField(formFrame, fieldName, value, "tt_content");
+          }
+          for (const [ffKey, ffVal] of Object.entries(tc.flexFormFields || {})) {
+            await adapter.fillFlexFormField(formFrame, ffKey, ffVal);
+          }
+
+          const saveRes = await adapter.saveForm(formFrame, "tt_content");
+          const createdUid = saveRes.savedUid;
+          phpErrors = [...saveRes.phpErrors];
+          if (createdUid) {
+            manifest.records.push({ table: "tt_content", uid: createdUid, pid: qaPageUid });
+          }
+
+          if (saveRes.flashErrors.length > 0 || phpErrors.length > 0) {
             status = "failed";
+            const shot = join(shotsDir, `${tc.id}-be-fail.png`);
+            await bePage.screenshot({ path: shot, fullPage: true });
+            tcScreenshots.push(shot);
             tcIssues.push({
               severity: "high",
-              title: `Edit save failed for ${tc.ctype}`,
+              title: `Backend save failed for ${tc.ctype}`,
               testCaseId: tc.id,
-              expected: "Edited record saves cleanly.",
-              actual: [...editSave.flashErrors, ...editSave.phpErrors].join("; "),
-              reproSteps: [`Edit header of UID ${recordUid}`, "Click Save"],
+              expected: `Content element ${tc.ctype} saves cleanly via FormEngine`,
+              actual: [...saveRes.flashErrors, ...phpErrors].join("; ") || "Form did not persist",
+              reproSteps: [
+                `Open Page module on PID ${qaPageUid}`,
+                `Create new ${tc.ctype}`,
+                `Fill fields and click Save`,
+              ],
+              screenshot: shot,
             });
           } else {
-            await fePage.goto(qaPageUrl, { waitUntil: "networkidle", timeout: 25000 });
-            const editedText = await fePage.locator("body").innerText().catch(() => "");
-            if (!editedText.includes("[Edited]")) {
+            details = `Created ${tc.ctype}${createdUid ? ` (UID ${createdUid})` : ""} via FormEngine.`;
+
+            if (createdUid && config.typo3Cli) {
+              const row = verifyDbRow(config.typo3Cli, "tt_content", createdUid, runId);
+              if (row && String(row.CType) === tc.ctype) {
+                details += " DB value verified.";
+              }
+            }
+
+            await adapter.closeForm(formFrame);
+
+            // Frontend verification
+            const feResp = await fePage.goto(qaPageUrl, { waitUntil: "networkidle", timeout: 20000 });
+            const feStatus = feResp?.status() ?? 0;
+            const feHtml = await fePage.content();
+            const feBodyText = await fePage.locator("body").innerText().catch(() => "");
+            const fePhpErrors = detectPhpOrTypo3ErrorsInHtml(feHtml, feBodyText);
+            phpErrors.push(...fePhpErrors);
+
+            if (feStatus >= 400 || fePhpErrors.length > 0) {
               status = "failed";
+              const shot = join(shotsDir, `${tc.id}-fe-fail.png`);
+              await fePage.screenshot({ path: shot, fullPage: true });
+              tcScreenshots.push(shot);
               tcIssues.push({
-                severity: "medium",
-                title: `Edited header not reflected on frontend for ${tc.ctype}`,
+                severity: "critical",
+                title: `Frontend error on ${qaPageUrl} after adding ${tc.ctype}`,
                 testCaseId: tc.id,
-                expected: `Frontend contains "${editedHeader}"`,
-                actual: "Edited marker not visible on frontend.",
-                reproSteps: [`Edit header of UID ${recordUid}`, `Reload ${qaPageUrl}`],
+                expected: "HTTP 200 with no PHP/TYPO3 exceptions",
+                actual: `HTTP ${feStatus}; errors: ${fePhpErrors.join("; ") || "none"}`,
+                reproSteps: [`Open ${qaPageUrl}`],
+                screenshot: shot,
               });
+            } else if (tc.expectedFrontendText && tc.expectedFrontendText.length > 0) {
+              const missing = tc.expectedFrontendText.filter((txt) => !feBodyText.includes(txt));
+              if (missing.length > 0) {
+                status = "failed";
+                const shot = join(shotsDir, `${tc.id}-fe-missing.png`);
+                await fePage.screenshot({ path: shot, fullPage: true });
+                tcScreenshots.push(shot);
+                tcIssues.push({
+                  severity: "medium",
+                  title: `Expected text missing on frontend for ${tc.ctype}`,
+                  testCaseId: tc.id,
+                  expected: `Frontend page contains "${missing.join(", ")}"`,
+                  actual: "Text not found in rendered frontend body",
+                  reproSteps: [`Open ${qaPageUrl}`, `Search for "${missing[0]}"`],
+                  screenshot: shot,
+                });
+              } else {
+                details += ` Frontend rendered "${tc.expectedFrontendText[0]}" (HTTP ${feStatus}).`;
+              }
             } else {
-              detailsParts.push("Edit verified on frontend.");
+              details += ` Frontend rendered cleanly (HTTP ${feStatus}).`;
             }
           }
-        }
-
-        // 9. Hide & Unhide lifecycle step (if requested)
-        if (tc.actions.includes("hide_unhide") && status === "passed") {
-          // Toggle hidden checkbox in Access tab
-          const hiddenCheckbox = formFrame.locator('[data-formengine-input-name*="[hidden]"]').first();
-          if (await hiddenCheckbox.count()) {
-            await adapter.fillFormField(formFrame, "hidden", true);
-            await adapter.saveForm(formFrame);
-            await fePage.goto(qaPageUrl, { waitUntil: "networkidle", timeout: 25000 });
-            const hiddenBody = await fePage.locator("body").innerText().catch(() => "");
-            const disappeared = !hiddenBody.includes(String(taggedFields.header));
-
-            // Unhide back
-            await adapter.fillFormField(formFrame, "hidden", false);
-            await adapter.saveForm(formFrame);
-            await fePage.goto(qaPageUrl, { waitUntil: "networkidle", timeout: 25000 });
-            const unhiddenBody = await fePage.locator("body").innerText().catch(() => "");
-            const reappeared = unhiddenBody.includes(String(taggedFields.header));
-
-            if (disappeared && reappeared) {
-              detailsParts.push("Hide/unhide verified on frontend.");
-            } else {
-              detailsParts.push(`Hide/unhide checked (disappeared=${disappeared}, reappeared=${reappeared}).`);
-            }
-          }
-        }
-
-        await adapter.closeForm(formFrame);
-
-        // 10. Console / failed request check
-        if (feErrors.consoleErrors.length > 0 || feErrors.failedRequests.length > 0) {
-          tcIssues.push({
-            severity: "medium",
-            title: `Frontend runtime errors during ${tc.ctype}`,
-            testCaseId: tc.id,
-            expected: "0 console errors and 0 failed network requests.",
-            actual: `${feErrors.consoleErrors.length} console error(s), ${feErrors.failedRequests.length} failed request(s).`,
-            reproSteps: [`Open ${qaPageUrl}`],
-          });
         }
       } catch (err) {
+        await adapter.dismissUnsavedModalIfPresent(bePage).catch(() => {});
         status = "failed";
-        const msg = redactSecrets(err instanceof Error ? err.message : String(err), secrets);
-        const failShot = resolve(screensDir, `${tc.id}-error.png`);
-        await bePage.screenshot({ path: failShot }).catch(() => {});
-        tcScreenshots.push(failShot);
+        const msg = err instanceof Error ? err.message : String(err);
+        details = `Error: ${msg}`;
+        const shot = join(shotsDir, `${tc.id}-error.png`);
+        await bePage.screenshot({ path: shot, fullPage: true }).catch(() => {});
+        tcScreenshots.push(shot);
         tcIssues.push({
           severity: "high",
-          title: `Execution error on ${tc.ctype}`,
+          title: `Execution error on ${tc.table || tc.ctype || tc.moduleIdentifier || tc.id}`,
           testCaseId: tc.id,
-          expected: "Test case completes without exception.",
+          expected: "Test case executes without uncaught automation error",
           actual: msg,
-          reproSteps: [`Execute test case ${tc.id} (${tc.name})`],
-          screenshot: failShot,
+          reproSteps: [`Run test case ${tc.id} (${tc.name})`],
+          screenshot: shot,
         });
-        detailsParts.push(`Error: ${msg}`);
+      } finally {
+        bePage.off("console", onConsole);
+        bePage.off("response", onResponse);
+        fePage.off("console", onConsole);
+        fePage.off("response", onResponse);
       }
 
-      allIssues.push(...tcIssues);
+      if (tcIssues.length > 0) allIssues.push(...tcIssues);
       results.push({
         id: tc.id,
         name: tc.name,
         category: tc.category,
+        targetType: tc.targetType,
         ctype: tc.ctype,
+        table: tc.table,
+        moduleIdentifier: tc.moduleIdentifier,
         status,
         durationMs: Date.now() - tcStart,
-        recordUid,
-        frontendUrl: qaPageUrl,
-        details: detailsParts.join(" "),
-        consoleErrors: [...beErrors.consoleErrors, ...feErrors.consoleErrors],
-        failedRequests: [...beErrors.failedRequests, ...feErrors.failedRequests],
+        frontendUrl: tc.targetType === "content_element" || tc.targetType === "plugin" ? qaPageUrl : undefined,
+        details,
+        consoleErrors,
+        failedRequests,
         phpErrors,
         screenshots: tcScreenshots,
         issues: tcIssues,
       });
     }
+
+    // Run axe-core accessibility audit on the frontend QA page (non-blocking unless --a11y-strict)
+    if (hasCeOrPluginTests) {
+      try {
+        await fePage.goto(qaPageUrl, { waitUntil: "networkidle", timeout: 20000 });
+        const audit = await runAxeAudit(fePage, qaPageUrl);
+        a11yResults.push(audit);
+        const severe = audit.byImpact.critical + audit.byImpact.serious;
+        if (severe > 0) {
+          allIssues.push({
+            severity: options.a11yStrict ? "high" : "low",
+            title: `Accessibility (axe-core): ${audit.byImpact.critical} critical, ${audit.byImpact.serious} serious violation(s)`,
+            expected: "0 critical/serious axe-core accessibility violations.",
+            actual: audit.violations
+              .filter((v) => v.impact === "critical" || v.impact === "serious")
+              .slice(0, 5)
+              .map((v) => `[${v.impact}] ${v.id}: ${v.description}`)
+              .join("; "),
+            reproSteps: [`Open ${qaPageUrl} and run axe-core`],
+          });
+          if (options.a11yStrict) {
+            results.push({
+              id: "a11y-strict",
+              name: "Frontend Accessibility Gate (axe-core --a11y-strict)",
+              category: "positive",
+              targetType: "content_element",
+              ctype: "a11y",
+              status: "failed",
+              durationMs: 0,
+              frontendUrl: qaPageUrl,
+              details: `${severe} critical/serious axe-core violation(s) found.`,
+              consoleErrors: [],
+              failedRequests: [],
+              phpErrors: [],
+              screenshots: [],
+              issues: [],
+            });
+          }
+        }
+      } catch {
+        // Non-blocking
+      }
+    }
   } finally {
     if (options.recordTrace) {
-      await context.tracing.stop({ path: resolve(outDir, "trace.zip") }).catch(() => {});
+      await context.tracing.stop({ path: join(outDir, "trace.zip") }).catch(() => {});
     }
     await browser.close();
   }
+
+  const manifestPath = join(outDir, "qa-manifest.json");
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
 
   const summary = {
     total: results.length,
@@ -450,23 +547,28 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
     startedAt,
     finishedAt: new Date().toISOString(),
     baseUrl: config.baseUrl,
-    typo3Version: plan.typo3Version,
-    majorVersion: plan.majorVersion,
-    phpVersion: discovery?.phpVersion ?? "unknown",
+    typo3Version,
+    majorVersion,
+    phpVersion,
     aiProvider: plan.aiProvider,
     aiModel: plan.aiModel,
     instruction: plan.instruction,
-    qaPageUid,
-    qaPageUrl,
+    wholeTesting: plan.wholeTesting,
     dryRun: false,
-    summary,
+    qaPageUid: hasCeOrPluginTests ? qaPageUid : null,
+    qaPageUrl: hasCeOrPluginTests ? qaPageUrl : null,
+    qaFolderUid: hasRecordTests ? qaFolderUid : null,
+    manifestPath,
     testedCTypes: Array.from(testedCTypes),
     testedPlugins: Array.from(testedPlugins),
-    testedModules: ["web_layout"],
+    testedTables: Array.from(testedTables),
+    testedModules: Array.from(testedModules),
+    summary,
     results,
     issues: allIssues,
+    a11y: a11yResults,
   };
 
-  writeFileSync(resolve(outDir, "results.json"), JSON.stringify(finalResult, null, 2), "utf8");
-  return finalResult;
+  writeFileSync(join(outDir, "results.json"), JSON.stringify(finalResult, null, 2), "utf8");
+  return QaRunResultSchema.parse(finalResult);
 }

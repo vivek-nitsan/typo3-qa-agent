@@ -1,11 +1,16 @@
+import { existsSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
+import { chromium } from "playwright";
+import { getAdapterForVersion } from "../adapters/index.js";
 import { assertWriteAllowed, QaConfig } from "../config.js";
 import { runTypo3Cli } from "./discover.js";
+import { QaManifest } from "./run.js";
 
 export interface CleanupOptions {
   runId: string;
   config: QaConfig;
+  manifestPath?: string;
   dryRun?: boolean;
   hard?: boolean;
   allowUntagged?: boolean;
@@ -18,7 +23,112 @@ export interface CleanupResult {
   runId: string;
   deletedPages: number;
   deletedContentElements: number;
+  deletedRecords: number;
+  deletedByTable: Record<string, number>;
   details: string;
+}
+
+/**
+ * Deletes every { table, uid } record listed in qa-manifest.json via TYPO3 Backend UI
+ * (used when QA_TYPO3_CLI is empty, e.g. cloud agents or staging without companion extension).
+ */
+async function cleanupViaUiManifest(
+  config: QaConfig,
+  manifestPath: string,
+  runId: string,
+  dryRun: boolean,
+): Promise<CleanupResult> {
+  if (!existsSync(manifestPath)) {
+    throw new Error(`UI cleanup requires manifest file (${manifestPath}), which does not exist.`);
+  }
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as QaManifest;
+  if (manifest.runId !== runId) {
+    throw new Error(`Manifest runId ("${manifest.runId}") does not match --run-id ("${runId}").`);
+  }
+
+  const deletedByTable: Record<string, number> = {};
+  if (dryRun) {
+    for (const r of manifest.records) {
+      deletedByTable[r.table] = (deletedByTable[r.table] ?? 0) + 1;
+    }
+    return {
+      ok: true,
+      dryRun: true,
+      runId,
+      deletedPages: 0,
+      deletedContentElements: 0,
+      deletedRecords: 0,
+      deletedByTable,
+      details: `[UI dry-run] Manifest lists ${manifest.records.length} record(s) for runId ${runId}.`,
+    };
+  }
+
+  if (!config.beUser || !config.bePassword) {
+    throw new Error("UI cleanup requires QA_BE_USER and QA_BE_PASSWORD.");
+  }
+
+  const browser = await chromium.launch({ headless: config.headless });
+  try {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    const adapter = getAdapterForVersion(14);
+    await adapter.login(page, config.baseUrl, config.beUser, config.bePassword);
+
+    // Delete non-page records first, then pages
+    const ordered = [
+      ...manifest.records.filter((r) => r.table !== "pages"),
+      ...manifest.records.filter((r) => r.table === "pages"),
+    ];
+
+    // Group by pid so we open List/Records module once per pid
+    const byPid = new Map<number, Array<{ table: string; uid: number }>>();
+    for (const r of ordered) {
+      const pid = r.pid ?? 1;
+      const list = byPid.get(pid) ?? [];
+      list.push({ table: r.table, uid: r.uid });
+      byPid.set(pid, list);
+    }
+
+    for (const [pid, items] of byPid) {
+      const listFrame = await adapter.openListModule(page, pid);
+      for (const item of items) {
+        // Find delete button in List/Records row for data-table & data-uid
+        const row = listFrame.locator(`tr[data-table="${item.table}"][data-uid="${item.uid}"], [data-table="${item.table}"][data-uid="${item.uid}"]`).first();
+        const delBtn = row.locator('button[data-action="delete"], a.t3js-modal-trigger[title*="Delete"], button[title*="Delete"], a[title*="Delete"]').first();
+        if (await delBtn.count()) {
+          await delBtn.click();
+          await page.waitForTimeout(400);
+          const confirmBtn = page
+            .locator('typo3-backend-modal button[name="delete"], typo3-backend-modal button:has-text("Delete"), .modal.show button:has-text("Delete")')
+            .first();
+          if (await confirmBtn.count()) {
+            await confirmBtn.click();
+            await page.waitForTimeout(600);
+            deletedByTable[item.table] = (deletedByTable[item.table] ?? 0) + 1;
+          }
+        }
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+
+  const deletedPages = deletedByTable.pages ?? 0;
+  const deletedContentElements = deletedByTable.tt_content ?? 0;
+  const deletedRecords = Object.entries(deletedByTable)
+    .filter(([k]) => k !== "pages" && k !== "tt_content")
+    .reduce((sum, [, v]) => sum + v, 0);
+
+  return {
+    ok: true,
+    dryRun: false,
+    runId,
+    deletedPages,
+    deletedContentElements,
+    deletedRecords,
+    deletedByTable,
+    details: `[UI cleanup] Deleted ${deletedPages} page(s), ${deletedContentElements} CE(s), and ${deletedRecords} record(s) from manifest (${runId}).`,
+  };
 }
 
 export async function runCleanup(options: CleanupOptions): Promise<CleanupResult> {
@@ -46,14 +156,23 @@ export async function runCleanup(options: CleanupOptions): Promise<CleanupResult
     }
   }
 
+  const dryRun = Boolean(options.dryRun ?? config.dryRun);
+
+  // Fallback to UI manifest cleanup when QA_TYPO3_CLI is not configured (cloud agents / no extension)
   if (!config.typo3Cli) {
+    if (options.manifestPath) {
+      return cleanupViaUiManifest(config, options.manifestPath, runId.trim(), dryRun);
+    }
     throw new Error(
-      "QA_TYPO3_CLI is not configured. Set QA_TYPO3_CLI (e.g. 'ddev exec vendor/bin/typo3') so qa:cleanup can delete tagged records safely via DataHandler.",
+      "QA_TYPO3_CLI is not configured and no --manifest path was provided. Pass --manifest <qa-manifest.json> for UI cleanup, or configure QA_TYPO3_CLI.",
     );
   }
 
   const args = ["qa:cleanup", `--run-id=${runId.trim()}`, "--json"];
-  if (options.dryRun ?? config.dryRun) args.push("--dry-run");
+  if (options.manifestPath && existsSync(options.manifestPath)) {
+    args.push(`--manifest=${options.manifestPath}`);
+  }
+  if (dryRun) args.push("--dry-run");
   if (options.hard) args.push("--hard");
 
   const raw = runTypo3Cli(config.typo3Cli, args);
@@ -66,8 +185,9 @@ export async function runCleanup(options: CleanupOptions): Promise<CleanupResult
     dryRun?: boolean;
     deletedPages?: number;
     deletedContentElements?: number;
-    pagesFound?: number[];
-    contentElementsFound?: number[];
+    deletedRecords?: number;
+    deletedByTable?: Record<string, number>;
+    foundByTable?: Record<string, number[]>;
     error?: string;
   };
 
@@ -75,14 +195,25 @@ export async function runCleanup(options: CleanupOptions): Promise<CleanupResult
     throw new Error(`qa:cleanup failed: ${parsed.error ?? raw}`);
   }
 
+  const deletedPages = parsed.deletedPages ?? 0;
+  const deletedContentElements = parsed.deletedContentElements ?? 0;
+  const deletedRecords = parsed.deletedRecords ?? 0;
+  const deletedByTable = parsed.deletedByTable ?? {};
+
+  const tableSummary = Object.entries(deletedByTable)
+    .map(([tbl, cnt]) => `${tbl}:${cnt}`)
+    .join(", ");
+
   return {
     ok: true,
     dryRun: Boolean(parsed.dryRun),
     runId: runId.trim(),
-    deletedPages: parsed.deletedPages ?? 0,
-    deletedContentElements: parsed.deletedContentElements ?? 0,
+    deletedPages,
+    deletedContentElements,
+    deletedRecords,
+    deletedByTable,
     details: parsed.dryRun
-      ? `Dry-run found ${parsed.pagesFound?.length ?? 0} page(s) and ${parsed.contentElementsFound?.length ?? 0} content element(s) tagged [QA-AGENT ${runId.trim()}].`
-      : `Deleted ${parsed.deletedPages ?? 0} page(s) and ${parsed.deletedContentElements ?? 0} content element(s) tagged [QA-AGENT ${runId.trim()}].`,
+      ? `Dry-run matched records across tables: ${JSON.stringify(parsed.foundByTable ?? {})}`
+      : `Deleted ${deletedPages} page(s), ${deletedContentElements} CE(s), and ${deletedRecords} record(s) [${tableSummary || "none"}] tagged [QA-AGENT ${runId.trim()}].`,
   };
 }

@@ -11,6 +11,7 @@ export interface PlanOptions {
   fromFile?: string;
   outFile?: string;
   maxCases?: number;
+  wholeTesting?: boolean;
 }
 
 export async function runPlan(options: PlanOptions): Promise<TestPlan> {
@@ -20,7 +21,7 @@ export async function runPlan(options: PlanOptions): Promise<TestPlan> {
     const raw = JSON.parse(readFileSync(options.fromFile, "utf8")) as Record<string, unknown>;
     plan = TestPlanSchema.parse({
       ...raw,
-      aiProvider: (raw.aiProvider as string) || "Cursor IDE",
+      aiProvider: (raw.aiProvider as string) || "Host Agent",
       generatedAt: (raw.generatedAt as string) || new Date().toISOString(),
     });
   } else {
@@ -29,6 +30,7 @@ export async function runPlan(options: PlanOptions): Promise<TestPlan> {
     }
     plan = await buildTestPlan(options.discovery, options.instruction, options.config, {
       maxCases: options.maxCases,
+      wholeTesting: options.wholeTesting,
     });
   }
 

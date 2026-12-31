@@ -1,7 +1,9 @@
-import { readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { Command } from "commander";
-import { loadConfig } from "./config.js";
+import { generateRunId, loadConfig } from "./config.js";
+import { detectPhpCoverageDriver, runCodeCheck } from "./code/check.js";
 import { runCompare } from "./compare/compare.js";
 import { runCleanup } from "./qa/cleanup.js";
 import { runDiscover } from "./qa/discover.js";
@@ -14,21 +16,272 @@ const program = new Command();
 
 program
   .name("qa-agent")
-  .description("Autonomous TYPO3 Backend QA/QC Agent & Upgrade Comparison Runner (Grok + Cursor + Playwright)")
-  .version("1.0.0");
+  .description("Autonomous TYPO3 Backend QA/QC Agent & Upgrade Comparison Runner")
+  .version("1.1.0");
 
+// ====================================================
+// MAIN COMMAND 1: test (one-shot discover -> plan -> run -> report -> cleanup)
+// ====================================================
+program
+  .command("test [instruction]")
+  .description("One-shot QA run: discover, plan, run, HTML report, and cleanup (use --all for whole testing)")
+  .option("--all", "Whole testing: all CEs, plugins, record tables, backend modules, and frontend checks")
+  .option("--code <extPath>", "Also run optional code quality check (PHPStan, PHPUnit, Infection) on an extension")
+  .option("--keep", "Skip cleanup after the run so you can inspect created QA records")
+  .option("--a11y-strict", "Fail the run if serious or critical axe-core accessibility violations are found")
+  .option("-u, --url <url>", "Target TYPO3 base URL")
+  .option("--cli <cmd>", "TYPO3 CLI command prefix (leave empty for UI-only cloud mode)")
+  .option("--ui-fallback", "Force backend UI discovery & UI cleanup without companion extension")
+  .option("--provider <mode>", "Optional AI provider override: rules | auto | grok | cursor")
+  .option("--plan <file>", "Use a pre-written TestPlan JSON (e.g. written by Cursor/Grok host agent)")
+  .option("--run-id <id>", "Explicit run ID tag")
+  .option("--dry-run", "Preview without writing to TYPO3")
+  .option("-o, --out-dir <dir>", "Output directory")
+  .action(async (instructionArg: string | undefined, opts) => {
+    const wholeTesting = Boolean(opts.all);
+    const instruction =
+      instructionArg ||
+      (wholeTesting ? "Test everything (whole testing)" : "Test standard content elements");
+
+    const config = loadConfig({
+      ...(opts.url ? { baseUrl: opts.url } : {}),
+      ...(opts.cli !== undefined ? { typo3Cli: opts.cli } : {}),
+      ...(opts.uiFallback ? { typo3Cli: "" } : {}),
+      ...(opts.provider ? { aiProvider: opts.provider } : {}),
+      ...(opts.dryRun ? { dryRun: true } : {}),
+      ...(opts.outDir ? { outputDir: opts.outDir } : {}),
+    });
+
+    const runId = opts.runId ?? generateRunId();
+    const outBase = resolve(opts.outDir ?? config.outputDir, `qa-${runId}`);
+    mkdirSync(outBase, { recursive: true });
+
+    console.log(`[qa-agent] Starting ${wholeTesting ? "WHOLE TESTING" : "QA test"} (runId=${runId}) on ${config.baseUrl}`);
+
+    // 1. Discover
+    const discoveryPath = resolve(outBase, "discovery.json");
+    const discovery = await runDiscover({
+      config,
+      outFile: discoveryPath,
+      forceUiFallback: Boolean(opts.uiFallback),
+    });
+    console.log(
+      `[1/4 discover] TYPO3 ${discovery.typo3Version} (${discovery.source ?? "cli"}) | ${discovery.contentElements.length} CEs, ${discovery.plugins.length} plugins, ${discovery.recordTables.length} record tables, ${discovery.modules.length} modules`,
+    );
+
+    // 2. Plan
+    const planPath = resolve(outBase, "plan.json");
+    const plan = await runPlan({
+      discovery,
+      instruction,
+      config,
+      fromFile: opts.plan ? resolve(opts.plan) : undefined,
+      outFile: planPath,
+      wholeTesting,
+    });
+    console.log(`[2/4 plan]     ${plan.testCases.length} test case(s) via ${plan.aiProvider}${plan.aiModel ? ` (${plan.aiModel})` : ""}`);
+
+    // 3. Run
+    const result = await runQaSuite({
+      plan,
+      discovery,
+      config,
+      runId,
+      outDir: opts.outDir,
+      a11yStrict: Boolean(opts.a11yStrict),
+    });
+
+    // Optional code quality check when --code <extPath> is passed
+    if (opts.code) {
+      console.log(`[code]         Running PHPStan/PHPUnit/Infection on ${opts.code}...`);
+      result.codeCheck = runCodeCheck({ extensionPath: String(opts.code), runId });
+      writeFileSync(resolve(outBase, "results.json"), JSON.stringify(result, null, 2), "utf8");
+    }
+
+    const htmlPath = writeHtmlReport(resolve(outBase, "results.json"), resolve(outBase, "report.html"));
+    console.log(
+      `[3/4 run]      ${result.summary.passed}/${result.summary.total} passed, ${result.summary.failed} failed, ${result.summary.skipped} skipped`,
+    );
+
+    // 4. Cleanup (unless --keep or --dry-run)
+    if (!opts.keep && !config.dryRun) {
+      const clean = await runCleanup({
+        runId,
+        config,
+        manifestPath: result.manifestPath ?? undefined,
+        hard: Boolean(config.typo3Cli),
+        applicationContext: discovery.applicationContext,
+      });
+      console.log(`[4/4 cleanup]  ${clean.details}`);
+    } else {
+      console.log(`[4/4 cleanup]  Skipped (${config.dryRun ? "dry-run" : "--keep"}).`);
+    }
+
+    console.log(`\nReport: ${htmlPath}`);
+    if (result.summary.failed > 0) {
+      process.exitCode = 1;
+    }
+  });
+
+// ====================================================
+// MAIN COMMAND 2: compare <baselineUrl> <candidateUrl>
+// ====================================================
+program
+  .command("compare [baselineUrl] [candidateUrl]")
+  .description("Compare ANY two TYPO3 versions (baseline read-only vs candidate)")
+  .option("--baseline <url>", "Baseline TYPO3 URL (alternative to positional arg)")
+  .option("--candidate <url>", "Candidate TYPO3 URL (alternative to positional arg)")
+  .option("--baseline-discover <file>", "Baseline discovery JSON path")
+  .option("--candidate-discover <file>", "Candidate discovery JSON path")
+  .option("--slugs <list>", "Comma-separated slugs to compare instead of crawling")
+  .option("--max-pages <n>", "Max pages to crawl on baseline", "10")
+  .option("--mask <selectors>", "Comma-separated CSS selectors to mask in screenshots")
+  .option("--provider <mode>", "Optional AI provider override: rules | auto | grok | cursor")
+  .option("--verdict-from-file <file>", "Load CompareVerdict JSON written by host agent or human")
+  .option("--run-id <id>", "Explicit run ID")
+  .option("-o, --out-dir <dir>", "Output directory")
+  .action(async (posBase: string | undefined, posCand: string | undefined, opts) => {
+    const baselineUrl = posBase || opts.baseline;
+    const candidateUrl = posCand || opts.candidate;
+    if (!baselineUrl || !candidateUrl) {
+      throw new Error("Provide baseline and candidate URLs: qa-agent compare <baselineUrl> <candidateUrl>");
+    }
+
+    const config = loadConfig({
+      ...(opts.provider ? { aiProvider: opts.provider } : {}),
+      ...(opts.outDir ? { outputDir: opts.outDir } : {}),
+    });
+
+    const result = await runCompare({
+      baselineUrl,
+      candidateUrl,
+      config,
+      baselineDiscoverFile: opts.baselineDiscover ? resolve(opts.baselineDiscover) : undefined,
+      candidateDiscoverFile: opts.candidateDiscover ? resolve(opts.candidateDiscover) : undefined,
+      verdictFromFile: opts.verdictFromFile ? resolve(opts.verdictFromFile) : undefined,
+      slugs: opts.slugs ? String(opts.slugs).split(",").map((s) => s.trim()).filter(Boolean) : undefined,
+      maxPages: Number(opts.maxPages) || 10,
+      maskSelectors: opts.mask ? String(opts.mask).split(",").map((s) => s.trim()).filter(Boolean) : [],
+      outDir: opts.outDir,
+      runId: opts.runId,
+    });
+
+    const outBase = resolve(opts.outDir ?? config.outputDir, `compare-${result.runId}`);
+    const htmlPath = writeHtmlReport(resolve(outBase, "compare-results.json"), resolve(outBase, "report.html"));
+    console.log(
+      `[compare] Verdict: ${result.verdict.verdict.toUpperCase()} (${result.verdict.parityScore}% parity) | AI: ${result.aiProvider}`,
+    );
+    console.log(`Report: ${htmlPath}`);
+  });
+
+// ====================================================
+// MAIN COMMAND 3: doctor (environment check & seamless setup)
+// ====================================================
+program
+  .command("doctor")
+  .description("Check Node, Playwright, DDEV/TYPO3 CLI, .env, and optional code tools (pass --fix to auto-setup)")
+  .option("--fix", "Install Playwright Chromium and create .env from .env.example if missing")
+  .option("--with-code-tools", "Also check/hint PHPStan, PHPUnit, Infection, and PHP coverage driver")
+  .option("--with-testing-skill", "Install companion lufox-digital/typo3-testing-skill into .agents/skills/typo3-testing")
+  .action((opts) => {
+    const nodeMajor = Number(process.versions.node.split(".")[0]);
+    console.log(`Node.js:          v${process.versions.node} ${nodeMajor >= 20 ? "✓" : "✗ (need >= 20)"}`);
+
+    const hasDdev = spawnSync("which", ["ddev"], { encoding: "utf8" }).status === 0;
+    const hasLocalTypo3 = existsSync(resolve("vendor/bin/typo3"));
+    const detectedCli = hasDdev
+      ? "ddev exec vendor/bin/typo3"
+      : hasLocalTypo3
+        ? "vendor/bin/typo3"
+        : "(none — will use backend UI fallback)";
+    console.log(`TYPO3 CLI:        ${detectedCli}`);
+
+    const hasEnv = existsSync(resolve(".env"));
+    if (!hasEnv && opts.fix && existsSync(resolve(".env.example"))) {
+      copyFileSync(resolve(".env.example"), resolve(".env"));
+      console.log(".env:             Created from .env.example ✓");
+    } else {
+      console.log(`.env:             ${hasEnv ? "Present ✓" : "Missing (run with --fix or copy .env.example)"}`);
+    }
+
+    if (opts.fix) {
+      console.log("Playwright:       Installing Chromium browser...");
+      const args = ["playwright", "install", "chromium"];
+      if (process.platform === "linux") args.push("--with-deps");
+      spawnSync("npx", args, { stdio: "inherit" });
+    } else {
+      console.log("Playwright:       Run 'npx qa-agent doctor --fix' to ensure Chromium is installed.");
+    }
+
+    if (opts.withTestingSkill) {
+      console.log("Testing Skill:    Installing lufox-digital/typo3-testing-skill...");
+      const addRes = spawnSync(
+        "npx",
+        ["-y", "skills", "add", "https://github.com/lufox-digital/typo3-testing-skill", "--skill", "typo3-testing", "-y"],
+        { stdio: "inherit" },
+      );
+      if (addRes.status !== 0 && !existsSync(resolve(".agents/skills/typo3-testing"))) {
+        mkdirSync(resolve(".agents/skills"), { recursive: true });
+        spawnSync("git", ["clone", "--depth", "1", "https://github.com/lufox-digital/typo3-testing-skill.git", resolve(".agents/skills/typo3-testing")], { stdio: "inherit" });
+      }
+    }
+    if (opts.withCodeTools) {
+      const driver = detectPhpCoverageDriver();
+      console.log(`PHP Coverage:     ${driver ? `${driver} ✓` : "Not found (install php-pcov or xdebug for Infection)"}`);
+      console.log("Code tools hint:  composer require --dev phpstan/phpstan saschaegerer/phpstan-typo3 phpunit/phpunit infection/infection");
+    }
+  });
+
+// ====================================================
+// OPTIONAL COMMAND: code <path-to-extension>
+// ====================================================
+program
+  .command("code <extensionPath>")
+  .description("Run optional code quality checks (PHPStan, PHPUnit, Infection) on a TYPO3 extension")
+  .option("--max-escaped <n>", "Max escaped mutants to show in report", "10")
+  .option("--bootstrap-tests", "Invoke installed typo3-testing skill setup-testing.sh on the extension before checking (off by default)")
+  .option("--run-id <id>", "Explicit run ID")
+  .option("-o, --out-dir <dir>", "Output directory", "qa-reports")
+  .action((extensionPath: string, opts) => {
+    const runId = opts.runId ?? generateRunId();
+    const res = runCodeCheck({
+      extensionPath,
+      runId,
+      maxEscaped: Number(opts.maxEscaped) || 10,
+      bootstrapTests: Boolean(opts.bootstrapTests),
+    });
+    const outBase = resolve(opts.outDir, `code-${runId}`);
+    mkdirSync(outBase, { recursive: true });
+    const jsonPath = resolve(outBase, "code-results.json");
+    writeFileSync(jsonPath, JSON.stringify(res, null, 2), "utf8");
+    const htmlPath = writeHtmlReport(jsonPath, resolve(outBase, "report.html"));
+
+    console.log(`[code] PHPStan:   ${res.phpstan.status} (${res.phpstan.errorCount} errors)${res.phpstan.reason ? ` — ${res.phpstan.reason}` : ""}`);
+    console.log(`[code] PHPUnit:   ${res.phpunit.status} (${res.phpunit.tests} tests, ${res.phpunit.failures} failures)${res.phpunit.reason ? ` — ${res.phpunit.reason}` : ""}`);
+    console.log(
+      `[code] Infection: ${res.infection.status}${res.infection.msi !== null && res.infection.msi !== undefined ? ` (MSI ${res.infection.msi}%, Covered MSI ${res.infection.coveredMsi ?? "n/a"}%, escaped ${res.infection.escaped})` : ""}${res.infection.reason ? ` — ${res.infection.reason}` : ""}`,
+    );
+    console.log(`Report: ${htmlPath}`);
+    if (res.phpstan.status === "failed" || res.phpunit.status === "failed") {
+      process.exitCode = 1;
+    }
+  });
+
+// ====================================================
+// ADVANCED / LOWER-LEVEL COMMANDS
+// ====================================================
 program
   .command("discover")
-  .description("Discover TYPO3 version, sites, CTypes, plugins, FlexForms, extensions, modules, and permissions")
+  .description("[Advanced] Discover TYPO3 version, sites, CEs, plugins, record tables, extensions, and modules")
   .option("-u, --url <url>", "Target TYPO3 base URL")
-  .option("--cli <cmd>", "TYPO3 CLI command prefix (e.g. 'ddev exec vendor/bin/typo3')")
-  .option("--be-user <user>", "Backend username for permissions inspection / UI fallback")
-  .option("--ui-fallback", "Force Playwright backend UI discovery instead of CLI")
+  .option("--cli <cmd>", "TYPO3 CLI command prefix")
+  .option("--be-user <user>", "Backend username for permissions / UI fallback")
+  .option("--ui-fallback", "Force Playwright backend UI discovery")
   .option("-o, --out <file>", "Output JSON path", "qa-reports/discovery.json")
   .action(async (opts) => {
     const config = loadConfig({
       ...(opts.url ? { baseUrl: opts.url } : {}),
-      ...(opts.cli ? { typo3Cli: opts.cli } : {}),
+      ...(opts.cli !== undefined ? { typo3Cli: opts.cli } : {}),
       ...(opts.beUser ? { beUser: opts.beUser } : {}),
     });
     const outFile = resolve(opts.out);
@@ -39,27 +292,25 @@ program
       forceUiFallback: Boolean(opts.uiFallback),
     });
     console.log(
-      `[discover] TYPO3 ${discovery.typo3Version} (PHP ${discovery.phpVersion}) | ${discovery.contentElements.length} CEs, ${discovery.plugins.length} plugins, ${discovery.modules.length} modules -> ${outFile}`,
+      `[discover] TYPO3 ${discovery.typo3Version} (${discovery.source ?? "cli"}) | ${discovery.contentElements.length} CEs, ${discovery.plugins.length} plugins, ${discovery.recordTables.length} record tables, ${discovery.modules.length} modules -> ${outFile}`,
     );
   });
 
 program
   .command("plan")
-  .description("Generate a structured QA TestPlan JSON using Grok, Cursor CLI, Cursor IDE (--from-file), or rule-based planner")
+  .description("[Advanced] Generate or validate (--from-file) a QA TestPlan JSON")
   .option("-d, --discover <file>", "Discovery JSON path", "qa-reports/discovery.json")
-  .option("-i, --instruction <text>", "Natural-language testing instruction", "Test standard content elements and plugins")
-  .option("--provider <mode>", "AI provider override: auto | grok | cursor | rules")
-  .option("--from-file <file>", "Load and validate a TestPlan JSON written by Cursor IDE or a human")
-  .option("--max-cases <n>", "Maximum test cases for rule-based planner", "8")
+  .option("-i, --instruction <text>", "Natural-language testing instruction", "Test standard content elements")
+  .option("--all", "Whole testing plan (CEs + plugins + record tables + modules)")
+  .option("--provider <mode>", "Optional AI provider override: rules | auto | grok | cursor")
+  .option("--from-file <file>", "Load and validate a TestPlan JSON written by host agent or human")
+  .option("--max-cases <n>", "Maximum test cases for rule-based planner")
   .option("-o, --out <file>", "Output TestPlan JSON path", "qa-reports/plan.json")
   .action(async (opts) => {
-    const config = loadConfig({
-      ...(opts.provider ? { aiProvider: opts.provider } : {}),
-    });
+    const config = loadConfig({ ...(opts.provider ? { aiProvider: opts.provider } : {}) });
     const discovery = opts.fromFile
       ? undefined
       : DiscoverySchema.parse(JSON.parse(readFileSync(resolve(opts.discover), "utf8")));
-
     const outFile = resolve(opts.out);
     const plan = await runPlan({
       discovery,
@@ -67,28 +318,27 @@ program
       config,
       fromFile: opts.fromFile ? resolve(opts.fromFile) : undefined,
       outFile,
-      maxCases: Number(opts.maxCases) || 8,
+      maxCases: opts.maxCases ? Number(opts.maxCases) : undefined,
+      wholeTesting: Boolean(opts.all),
     });
-    console.log(
-      `[plan] Generated ${plan.testCases.length} test case(s) via ${plan.aiProvider}${plan.aiModel ? ` (${plan.aiModel})` : ""} -> ${outFile}`,
-    );
+    console.log(`[plan] Generated ${plan.testCases.length} test case(s) via ${plan.aiProvider} -> ${outFile}`);
   });
 
 program
   .command("run")
-  .description("Execute a TestPlan in the real TYPO3 backend & frontend via Playwright")
+  .description("[Advanced] Execute a TestPlan JSON via Playwright")
   .option("-p, --plan <file>", "TestPlan JSON path", "qa-reports/plan.json")
-  .option("-d, --discover <file>", "Optional Discovery JSON path for context/safety metadata")
+  .option("-d, --discover <file>", "Optional Discovery JSON path")
   .option("-u, --url <url>", "Target TYPO3 base URL")
   .option("--cli <cmd>", "TYPO3 CLI command prefix")
   .option("--run-id <id>", "Explicit run ID tag")
-  .option("--dry-run", "Simulate without writing any records to TYPO3")
+  .option("--dry-run", "Simulate without writing to TYPO3")
   .option("--trace", "Record Playwright trace.zip")
   .option("-o, --out-dir <dir>", "Output directory")
   .action(async (opts) => {
     const config = loadConfig({
       ...(opts.url ? { baseUrl: opts.url } : {}),
-      ...(opts.cli ? { typo3Cli: opts.cli } : {}),
+      ...(opts.cli !== undefined ? { typo3Cli: opts.cli } : {}),
       ...(opts.dryRun ? { dryRun: true } : {}),
       ...(opts.outDir ? { outputDir: opts.outDir } : {}),
     });
@@ -108,62 +358,14 @@ program
 
     const outBase = resolve(opts.outDir ?? config.outputDir, `qa-${result.runId}`);
     const htmlPath = writeHtmlReport(resolve(outBase, "results.json"), resolve(outBase, "report.html"));
-    console.log(
-      `[run] Run ${result.runId} finished: ${result.summary.passed}/${result.summary.total} passed, ${result.summary.failed} failed, ${result.summary.skipped} skipped.`,
-    );
-    console.log(`[run] Results JSON: ${resolve(outBase, "results.json")}`);
-    console.log(`[run] HTML Report:  ${htmlPath}`);
-    if (result.summary.failed > 0) {
-      process.exitCode = 1;
-    }
-  });
-
-program
-  .command("compare")
-  .description("Compare ANY two TYPO3 versions (baseline read-only vs candidate) with visual, text, error, and inventory diffs")
-  .requiredOption("--baseline <url>", "Baseline TYPO3 URL (treated as read-only)")
-  .requiredOption("--candidate <url>", "Candidate TYPO3 URL")
-  .option("--baseline-discover <file>", "Baseline discovery JSON path")
-  .option("--candidate-discover <file>", "Candidate discovery JSON path")
-  .option("--slugs <list>", "Comma-separated slugs to compare instead of crawling (e.g. '/,/about,/services')")
-  .option("--max-pages <n>", "Max pages to crawl on baseline", "10")
-  .option("--mask <selectors>", "Comma-separated CSS selectors to mask in screenshots")
-  .option("--provider <mode>", "AI provider override: auto | grok | cursor | rules")
-  .option("--verdict-from-file <file>", "Load CompareVerdict JSON written by Cursor IDE or a human")
-  .option("--run-id <id>", "Explicit run ID")
-  .option("-o, --out-dir <dir>", "Output directory")
-  .action(async (opts) => {
-    const config = loadConfig({
-      ...(opts.provider ? { aiProvider: opts.provider } : {}),
-      ...(opts.outDir ? { outputDir: opts.outDir } : {}),
-    });
-
-    const result = await runCompare({
-      baselineUrl: opts.baseline,
-      candidateUrl: opts.candidate,
-      config,
-      baselineDiscoverFile: opts.baselineDiscover ? resolve(opts.baselineDiscover) : undefined,
-      candidateDiscoverFile: opts.candidateDiscover ? resolve(opts.candidateDiscover) : undefined,
-      verdictFromFile: opts.verdictFromFile ? resolve(opts.verdictFromFile) : undefined,
-      slugs: opts.slugs ? String(opts.slugs).split(",").map((s) => s.trim()).filter(Boolean) : undefined,
-      maxPages: Number(opts.maxPages) || 10,
-      maskSelectors: opts.mask ? String(opts.mask).split(",").map((s) => s.trim()).filter(Boolean) : [],
-      outDir: opts.outDir,
-      runId: opts.runId,
-    });
-
-    const outBase = resolve(opts.outDir ?? config.outputDir, `compare-${result.runId}`);
-    const htmlPath = writeHtmlReport(resolve(outBase, "compare-results.json"), resolve(outBase, "report.html"));
-    console.log(
-      `[compare] Verdict: ${result.verdict.verdict.toUpperCase()} (${result.verdict.parityScore}% parity) | AI: ${result.aiProvider}`,
-    );
-    console.log(`[compare] Results JSON: ${resolve(outBase, "compare-results.json")}`);
-    console.log(`[compare] HTML Report:  ${htmlPath}`);
+    console.log(`[run] Run ${result.runId}: ${result.summary.passed}/${result.summary.total} passed, ${result.summary.failed} failed.`);
+    console.log(`Report: ${htmlPath}`);
+    if (result.summary.failed > 0) process.exitCode = 1;
   });
 
 program
   .command("report")
-  .description("Render a self-contained HTML report from a QA results.json or compare-results.json")
+  .description("[Advanced] Render a self-contained HTML report from QA, Compare, or Code results JSON")
   .requiredOption("-i, --input <file>", "Input results JSON path")
   .option("-o, --out <file>", "Output HTML path", "qa-reports/report.html")
   .action((opts) => {
@@ -173,21 +375,23 @@ program
 
 program
   .command("cleanup")
-  .description("Delete ONLY TYPO3 records tagged with [QA-AGENT <runId>]")
+  .description("[Advanced] Delete ONLY TYPO3 records tagged [QA-AGENT <runId>] or listed in qa-manifest.json")
   .requiredOption("--run-id <id>", "Run ID tag to clean up")
-  .option("-u, --url <url>", "Target TYPO3 base URL (for safety host check)")
+  .option("-u, --url <url>", "Target TYPO3 base URL")
   .option("--cli <cmd>", "TYPO3 CLI command prefix")
-  .option("--dry-run", "List tagged records without deleting")
+  .option("--manifest <file>", "Path to qa-manifest.json (required for UI cleanup when CLI is absent)")
+  .option("--dry-run", "List matching records without deleting")
   .option("--hard", "Hard-delete rows after DataHandler soft-delete")
   .action(async (opts) => {
     const config = loadConfig({
       ...(opts.url ? { baseUrl: opts.url } : {}),
-      ...(opts.cli ? { typo3Cli: opts.cli } : {}),
+      ...(opts.cli !== undefined ? { typo3Cli: opts.cli } : {}),
       ...(opts.dryRun ? { dryRun: true } : {}),
     });
     const res = await runCleanup({
       runId: opts.runId,
       config,
+      manifestPath: opts.manifest ? resolve(opts.manifest) : undefined,
       dryRun: Boolean(opts.dryRun),
       hard: Boolean(opts.hard),
     });

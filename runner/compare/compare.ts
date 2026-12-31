@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { chromium, Page } from "playwright";
+import { runAxeAudit } from "../a11y/axe.js";
 import { buildCompareVerdict } from "../ai/provider.js";
 import { getChangelogChain } from "../changelog/index.js";
 import { generateRunId, QaConfig } from "../config.js";
@@ -123,6 +124,7 @@ export async function runCompare(options: CompareOptions): Promise<CompareResult
   const candPage = await context.newPage();
 
   const pageResults: PageCompare[] = [];
+  const a11yResults: import("../types.js").A11yResult[] = [];
 
   try {
     // Baseline is strictly READ-ONLY: crawl slugs from baseline
@@ -177,6 +179,9 @@ export async function runCompare(options: CompareOptions): Promise<CompareResult
         reason = `Minor visual/text difference (pixel diff ${(pixelDiffRatio * 100).toFixed(1)}%, text similarity ${Math.round(textDiff.similarity * 100)}%).`;
       }
 
+      if (candCap.status < 400) {
+        a11yResults.push(await runAxeAudit(candPage, `${candidateUrl}${slug}`));
+      }
       pageResults.push({
         slug,
         baselineUrl: `${baselineUrl}${slug}`,
@@ -251,6 +256,7 @@ export async function runCompare(options: CompareOptions): Promise<CompareResult
     changelogNotes: changelog.notes,
     inventoryDiff,
     pages: pageResults,
+    a11y: a11yResults,
     verdict,
   };
 

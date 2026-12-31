@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { CompareResult, QaRunResult } from "../types.js";
+import { A11yResult, CodeCheckResult, CompareResult, QaRunResult, TestCaseResult } from "../types.js";
 
 function esc(str: unknown): string {
   return String(str ?? "")
@@ -44,6 +44,7 @@ body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
 .pass { color:var(--pass); } .fail { color:var(--fail); } .warn { color:var(--warn); } .info { color:var(--info); }
 .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:20px; margin-bottom:18px; }
 .card h2 { margin:0 0 14px; font-size:18px; }
+.section-heading { margin:28px 0 12px; font-size:19px; border-bottom:2px solid var(--border); padding-bottom:6px; }
 .badge { display:inline-block; padding:2px 9px; border-radius:999px; font-size:12px; font-weight:600; text-transform:uppercase; }
 .b-passed, .b-expected, .b-matches { background:#dcfce7; color:#166534; }
 .b-failed, .b-regression, .b-critical, .b-high, .b-p0 { background:#fee2e2; color:#991b1b; }
@@ -61,43 +62,167 @@ th { background:#f1f5f9; font-weight:600; color:#334155; }
 .v-minor { background:#fef3c7; border:1px solid #fcd34d; color:#78350f; }
 .v-regressions { background:#fee2e2; border:1px solid #fca5a5; color:#7f1d1d; }
 .score-pill { font-size:32px; font-weight:800; padding:8px 18px; border-radius:12px; background:rgba(255,255,255,0.75); }
-.diff-lines { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; background:#0f172a; color:#e2e8f0; padding:10px 12px; border-radius:8px; overflow-x:auto; margin-top:10px; }
+.diff-lines, pre.code-diff { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; background:#0f172a; color:#e2e8f0; padding:10px 12px; border-radius:8px; overflow-x:auto; margin-top:8px; white-space:pre-wrap; }
 .diff-add { color:#86efac; } .diff-rem { color:#fca5a5; }
 ul { margin:6px 0; padding-left:20px; }
 `;
 
+function renderTestCaseCard(r: TestCaseResult): string {
+  const thumbs = r.screenshots
+    .map((s, idx) => {
+      const uri = imgToDataUri(s);
+      if (!uri) return "";
+      const cap = s.includes("backend")
+        ? "Backend FormEngine"
+        : s.includes("frontend")
+          ? "Frontend Rendered"
+          : s.includes("record")
+            ? "Record FormEngine"
+            : s.includes("module")
+              ? "Backend Module"
+              : `Capture ${idx + 1}`;
+      return `<div class="screen-box"><div class="cap">${esc(cap)}</div><img src="${uri}" alt="${esc(r.name)}"/></div>`;
+    })
+    .filter(Boolean)
+    .join("");
+
+  const targetMeta = r.table
+    ? `Table: <code>${esc(r.table)}</code>`
+    : r.moduleIdentifier
+      ? `Module: <code>${esc(r.moduleIdentifier)}</code>`
+      : `CType: <code>${esc(r.ctype)}</code>`;
+
+  return `
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+      <div>
+        <strong>${esc(r.id)} — ${esc(r.name)}</strong>
+        <span style="color:var(--muted);font-size:13px;margin-left:8px">${targetMeta} · ${esc(r.category)} · ${r.durationMs} ms</span>
+      </div>
+      <span class="badge b-${esc(r.status)}">${esc(r.status)}</span>
+    </div>
+    <p style="margin:8px 0 0;font-size:14px;color:#334155">${esc(r.details)}</p>
+    ${r.consoleErrors.length ? `<p style="color:var(--fail);font-size:13px">Console errors: ${esc(r.consoleErrors.join(" | "))}</p>` : ""}
+    ${r.failedRequests.length ? `<p style="color:var(--fail);font-size:13px">Failed requests: ${esc(r.failedRequests.join(" | "))}</p>` : ""}
+    ${r.phpErrors.length ? `<p style="color:var(--fail);font-size:13px">PHP/TYPO3 errors: ${esc(r.phpErrors.join(" | "))}</p>` : ""}
+    ${thumbs ? `<div class="screens">${thumbs}</div>` : ""}
+  </div>`;
+}
+
+
+function renderA11ySection(a11yList?: A11yResult[]): string {
+  if (!a11yList || a11yList.length === 0) return "";
+  const totals = a11yList.reduce(
+    (acc, a) => ({
+      critical: acc.critical + a.byImpact.critical,
+      serious: acc.serious + a.byImpact.serious,
+      moderate: acc.moderate + a.byImpact.moderate,
+      minor: acc.minor + a.byImpact.minor,
+    }),
+    { critical: 0, serious: 0, moderate: 0, minor: 0 },
+  );
+  const rows = a11yList.flatMap((a) =>
+    a.violations.map(
+      (v) => `<tr>
+        <td><span class="badge b-${v.impact === "critical" || v.impact === "serious" ? "high" : v.impact === "moderate" ? "medium" : "low"}">${esc(v.impact)}</span></td>
+        <td><code>${esc(v.id)}</code></td>
+        <td>${esc(v.description)} (<a href="${esc(v.helpUrl)}" target="_blank" rel="noreferrer">docs</a>)</td>
+        <td>${v.nodes}</td>
+        <td><code>${esc(a.url)}</code></td>
+      </tr>`,
+    ),
+  );
+  return `
+  <div class="card">
+    <h2>Accessibility (axe-core) — ${a11yList.length} page(s) audited</h2>
+    <p>
+      <span class="badge b-critical">Critical: ${totals.critical}</span>
+      <span class="badge b-high">Serious: ${totals.serious}</span>
+      <span class="badge b-medium">Moderate: ${totals.moderate}</span>
+      <span class="badge b-low">Minor: ${totals.minor}</span>
+    </p>
+    ${rows.length === 0 ? `<p style="color:var(--pass);font-weight:600">0 axe-core accessibility violations detected.</p>` : `<table><thead><tr><th>Impact</th><th>Rule</th><th>Description</th><th>Nodes</th><th>URL</th></tr></thead><tbody>${rows.join("")}</tbody></table>`}
+  </div>`;
+}
+
+export function renderCodeQualitySection(code: CodeCheckResult): string {
+  const escapedRows = code.infection.escapedMutants
+    .map(
+      (m) => `<tr>
+        <td><code>${esc(m.file)}:${m.line}</code></td>
+        <td><code>${esc(m.mutator)}</code></td>
+        <td><pre class="code-diff">${esc(m.diff)}</pre></td>
+      </tr>`,
+    )
+    .join("");
+
+  return `
+  <div class="card">
+    <h2>Code Quality (${esc(code.extensionPath)})</h2>
+    <table>
+      <thead><tr><th>Tool</th><th>Status</th><th>Details</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><strong>PHPStan</strong></td>
+          <td><span class="badge b-${esc(code.phpstan.status)}">${esc(code.phpstan.status)}</span></td>
+          <td>
+            ${code.phpstan.status === "skipped"
+              ? `${esc(code.phpstan.reason ?? "Skipped")}${code.phpstan.installHint ? `<br/><code>${esc(code.phpstan.installHint)}</code>` : ""}`
+              : `Level ${esc(code.phpstan.level ?? "5")} · ${code.phpstan.errorCount} error(s)${code.phpstan.messages.length ? `<ul>${code.phpstan.messages.slice(0, 6).map((m) => `<li>${esc(m)}</li>`).join("")}</ul>` : ""}`}
+          </td>
+        </tr>
+        <tr>
+          <td><strong>PHPUnit</strong></td>
+          <td><span class="badge b-${esc(code.phpunit.status)}">${esc(code.phpunit.status)}</span></td>
+          <td>
+            ${code.phpunit.status === "skipped"
+              ? `${esc(code.phpunit.reason ?? "Skipped")}${code.phpunit.installHint ? `<br/><code>${esc(code.phpunit.installHint)}</code>` : ""}`
+              : `${code.phpunit.tests} test(s), ${code.phpunit.assertions} assertion(s), ${code.phpunit.failures} failure(s)`}
+          </td>
+        </tr>
+        <tr>
+          <td><strong>Infection (Mutation)</strong></td>
+          <td><span class="badge b-${esc(code.infection.status)}">${esc(code.infection.status)}</span></td>
+          <td>
+            ${code.infection.status === "skipped"
+              ? `${esc(code.infection.reason ?? "Skipped")}${code.infection.installHint ? `<br/><code>${esc(code.infection.installHint)}</code>` : ""}`
+              : `MSI: <strong>${code.infection.msi ?? "n/a"}%</strong> · Covered MSI: <strong>${code.infection.coveredMsi ?? "n/a"}%</strong> · Driver: <code>${esc(code.infection.coverageDriver ?? "unknown")}</code> · Mutants: ${code.infection.totalMutants} (killed: ${code.infection.killed}, escaped: ${code.infection.escaped}, timeout: ${code.infection.timedOut}, uncovered: ${code.infection.notCovered})`}
+          </td>
+        </tr>
+      </tbody>
+    </table>
+    ${escapedRows ? `<h3 style="margin:16px 0 8px;font-size:15px">Top Escaped Mutants (${code.infection.escapedMutants.length})</h3><table><thead><tr><th>Location</th><th>Mutator</th><th>Diff</th></tr></thead><tbody>${escapedRows}</tbody></table>` : ""}
+  </div>`;
+}
+
+export function renderCodeHtmlReport(code: CodeCheckResult): string {
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"/><title>TYPO3 Code Quality Report — ${esc(code.runId)}</title><style>${BASE_CSS}</style></head>
+<body><div class="wrap">
+  <div class="header">
+    <h1>TYPO3 Extension Code Quality Report</h1>
+    <div>Extension: <strong>${esc(code.extensionPath)}</strong></div>
+    <div class="meta">
+      <span class="chip">Run ID: ${esc(code.runId)}</span>
+      <span class="chip">Checked: ${esc(code.checkedAt)}</span>
+    </div>
+  </div>
+  ${renderCodeQualitySection(code)}
+</div></body></html>`;
+}
+
 export function renderQaHtmlReport(result: QaRunResult): string {
   const aiLabel = formatAiBadge(result.aiProvider, result.aiModel);
 
-  const tcRows = result.results
-    .map((r) => {
-      const thumbs = r.screenshots
-        .map((s, idx) => {
-          const uri = imgToDataUri(s);
-          if (!uri) return "";
-          const cap = s.includes("backend") ? "Backend FormEngine" : s.includes("frontend") ? "Frontend Rendered" : `Capture ${idx + 1}`;
-          return `<div class="screen-box"><div class="cap">${esc(cap)}</div><img src="${uri}" alt="${esc(r.name)}"/></div>`;
-        })
-        .filter(Boolean)
-        .join("");
+  const ceResults = result.results.filter((r) => r.targetType === "content_element");
+  const pluginResults = result.results.filter((r) => r.targetType === "plugin");
+  const recordResults = result.results.filter((r) => r.targetType === "record");
+  const moduleResults = result.results.filter((r) => r.targetType === "module");
 
-      return `
-      <div class="card">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
-          <div>
-            <strong>${esc(r.id)} — ${esc(r.name)}</strong>
-            <span style="color:var(--muted);font-size:13px;margin-left:8px">CType: <code>${esc(r.ctype)}</code> · ${esc(r.category)} · ${r.durationMs} ms</span>
-          </div>
-          <span class="badge b-${esc(r.status)}">${esc(r.status)}</span>
-        </div>
-        <p style="margin:8px 0 0;font-size:14px;color:#334155">${esc(r.details)}</p>
-        ${r.consoleErrors.length ? `<p style="color:var(--fail);font-size:13px">Console errors: ${esc(r.consoleErrors.join(" | "))}</p>` : ""}
-        ${r.failedRequests.length ? `<p style="color:var(--fail);font-size:13px">Failed requests: ${esc(r.failedRequests.join(" | "))}</p>` : ""}
-        ${r.phpErrors.length ? `<p style="color:var(--fail);font-size:13px">PHP/TYPO3 errors: ${esc(r.phpErrors.join(" | "))}</p>` : ""}
-        ${thumbs ? `<div class="screens">${thumbs}</div>` : ""}
-      </div>`;
-    })
-    .join("");
+  const renderSection = (title: string, items: TestCaseResult[]) =>
+    items.length === 0
+      ? ""
+      : `<h2 class="section-heading">${esc(title)} (${items.length})</h2>${items.map(renderTestCaseCard).join("")}`;
 
   const issuesHtml =
     result.issues.length === 0
@@ -117,7 +242,7 @@ export function renderQaHtmlReport(result: QaRunResult): string {
 <html lang="en"><head><meta charset="utf-8"/><title>TYPO3 QA Report — ${esc(result.runId)}</title><style>${BASE_CSS}</style></head>
 <body><div class="wrap">
   <div class="header">
-    <h1>TYPO3 Backend QA/QC Report</h1>
+    <h1>TYPO3 Backend QA/QC Report${result.wholeTesting ? " (Whole Testing)" : ""}</h1>
     <div>Instruction: <strong>${esc(result.instruction)}</strong></div>
     <div class="meta">
       <span class="chip chip-ai">${esc(aiLabel)}</span>
@@ -139,16 +264,22 @@ export function renderQaHtmlReport(result: QaRunResult): string {
 
   <div class="card">
     <h2>Coverage</h2>
-    <p><strong>Tested CTypes:</strong> ${esc(result.testedCTypes.join(", ") || "None")}</p>
+    <p><strong>Tested Content Elements:</strong> ${esc(result.testedCTypes.join(", ") || "None")}</p>
     <p><strong>Tested Plugins:</strong> ${esc(result.testedPlugins.join(", ") || "None")}</p>
-    <p><strong>Tested Modules:</strong> ${esc(result.testedModules.join(", ") || "None")}</p>
+    <p><strong>Tested Record Tables:</strong> ${esc(result.testedTables.join(", ") || "None")}</p>
+    <p><strong>Tested Backend Modules:</strong> ${esc(result.testedModules.join(", ") || "None")}</p>
     ${result.qaPageUrl ? `<p><strong>Isolated QA Page:</strong> UID ${result.qaPageUid} (${esc(result.qaPageUrl)})</p>` : ""}
+    ${result.qaFolderUid ? `<p><strong>Isolated QA Records Folder:</strong> UID ${result.qaFolderUid}</p>` : ""}
   </div>
 
   <div class="card"><h2>Identified Issues (${result.issues.length})</h2>${issuesHtml}</div>
 
-  <h2 style="margin:24px 0 12px">Executed Test Cases (${result.results.length})</h2>
-  ${tcRows}
+  ${result.codeCheck ? renderCodeQualitySection(result.codeCheck) : ""}
+  ${renderA11ySection(result.a11y)}
+  ${renderSection("Content Elements", ceResults)}
+  ${renderSection("Plugins", pluginResults)}
+  ${renderSection("TCA Record Tables", recordResults)}
+  ${renderSection("Backend Modules Smoke Check", moduleResults)}
 </div></body></html>`;
 }
 
@@ -253,6 +384,7 @@ export function renderCompareHtmlReport(result: CompareResult): string {
   </div>
 
   ${invHtml}
+  ${renderA11ySection(result.a11y)}
 
   ${result.changelogNotes.length ? `<div class="card"><h2>Version Step Changelog Context</h2><ul>${result.changelogNotes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></div>` : ""}
 
@@ -262,8 +394,13 @@ export function renderCompareHtmlReport(result: CompareResult): string {
 }
 
 export function writeHtmlReport(inputJsonPath: string, outputHtmlPath: string): string {
-  const data = JSON.parse(readFileSync(inputJsonPath, "utf8")) as QaRunResult | CompareResult;
-  const html = data.mode === "compare" ? renderCompareHtmlReport(data) : renderQaHtmlReport(data);
+  const data = JSON.parse(readFileSync(inputJsonPath, "utf8")) as QaRunResult | CompareResult | CodeCheckResult;
+  const html =
+    data.mode === "compare"
+      ? renderCompareHtmlReport(data)
+      : data.mode === "code"
+        ? renderCodeHtmlReport(data)
+        : renderQaHtmlReport(data);
   mkdirSync(dirname(outputHtmlPath), { recursive: true });
   writeFileSync(outputHtmlPath, html, "utf8");
   return outputHtmlPath;

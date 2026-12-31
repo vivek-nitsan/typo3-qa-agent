@@ -6,20 +6,29 @@ import {
   InventoryDiff,
   PageCompare,
   PluginDef,
+  RecordTableDef,
   TestCase,
   TestPlan,
 } from "../types.js";
 
-function sampleValueForField(field: FieldDef, mode: "positive" | "edge", suffix: string): string | number | boolean | undefined {
-  if (field.name === "header") {
+function sampleValueForField(
+  field: FieldDef,
+  mode: "positive" | "edge",
+  suffix: string,
+): string | number | boolean | undefined {
+  if (field.name === "header" || field.name === "title" || field.name === "name") {
     return mode === "edge"
-      ? `QA Edge Ümläut & "Quotes" <safe> ${suffix}`
-      : `QA Test Header ${suffix}`;
+      ? `QA Edge Ümläut & "Quotes" ${suffix}`
+      : `QA Test ${field.name} ${suffix}`;
   }
-  if (field.name === "subheader") {
-    return mode === "edge" ? `Subheader — 100% / edge ${suffix}` : `QA Subheader ${suffix}`;
+  if (field.name === "first_name") return "QA";
+  if (field.name === "last_name") return `Tester ${suffix}`;
+  if (field.name === "email" || field.type === "email") return `qa-${suffix.replace(/[^a-z0-9]/gi, "").toLowerCase()}@example.local`;
+  if (field.name === "city") return "Ahmedabad";
+  if (field.name === "subheader" || field.name === "teaser") {
+    return mode === "edge" ? `Teaser — 100% / edge ${suffix}` : `QA Teaser ${suffix}`;
   }
-  if (field.name === "bodytext") {
+  if (field.name === "bodytext" || field.name === "description") {
     if (field.enableRichtext) {
       return mode === "edge"
         ? `QA edge paragraph with special chars &amp; unicode café ${suffix}`
@@ -27,9 +36,9 @@ function sampleValueForField(field: FieldDef, mode: "positive" | "edge", suffix:
     }
     return mode === "edge"
       ? `Item A | Item B\nSpecial & Café ${suffix}`
-      : `QA bodytext line 1\nQA bodytext line 2 ${suffix}`;
+      : `QA content line 1\nQA content line 2 ${suffix}`;
   }
-  if (field.type === "select" && field.items.length > 0) {
+  if (field.type === "select" && field.items.length > 0 && !field.foreignTable) {
     const nonEmpty = field.items.find((i) => i.value !== "" && i.value !== "0");
     return (nonEmpty ?? field.items[0]).value;
   }
@@ -49,17 +58,14 @@ function sampleValueForField(field: FieldDef, mode: "positive" | "edge", suffix:
 
 function buildPositiveFields(ce: ContentElementDef, suffix: string): Record<string, string | number | boolean> {
   const fields: Record<string, string | number | boolean> = {};
-  const priorityNames = ["header", "subheader", "bodytext"];
-  for (const fname of priorityNames) {
+  for (const fname of ["header", "subheader", "bodytext"]) {
     const def = ce.fields.find((f) => f.name === fname);
     if (def) {
       const val = sampleValueForField(def, "positive", suffix);
       if (val !== undefined) fields[fname] = val;
     }
   }
-  if (!fields.header) {
-    fields.header = `QA ${ce.ctype} ${suffix}`;
-  }
+  if (!fields.header) fields.header = `QA ${ce.ctype} ${suffix}`;
   if (ce.ctype === "bullets" && !fields.bodytext) {
     fields.bodytext = `First QA bullet ${suffix}\nSecond QA bullet ${suffix}`;
   }
@@ -68,6 +74,38 @@ function buildPositiveFields(ce: ContentElementDef, suffix: string): Record<stri
   }
   if (ce.ctype === "html") {
     fields.bodytext = `<div class="qa-html-block">QA HTML Block ${suffix}</div>`;
+  }
+  return fields;
+}
+
+function buildRecordFields(table: RecordTableDef, suffix: string): Record<string, string | number | boolean> {
+  const fields: Record<string, string | number | boolean> = {};
+  const labelField = table.ctrl.label || "title";
+  const skip = new Set(["pid", "uid", "hidden", "deleted", "sys_language_uid", "l10n_parent", "starttime", "endtime", "fe_group", "slug", "path_segment", "datetime"]);
+
+  // Always fill label field first
+  const labelDef = table.fields.find((f) => f.name === labelField);
+  if (labelDef) {
+    const val = sampleValueForField(labelDef, "positive", suffix);
+    fields[labelField] = val !== undefined ? val : `QA ${table.table} ${suffix}`;
+  } else {
+    fields[labelField] = `QA ${table.table} ${suffix}`;
+  }
+
+  // Fill required fields & up to 4 representative editable fields
+  let extras = 0;
+  for (const f of table.fields) {
+    if (skip.has(f.name) || f.name in fields) continue;
+    if (f.foreignTable || f.type === "inline" || f.type === "file" || f.type === "group" || f.type === "category" || f.type === "slug" || f.type === "datetime" || f.type === "passthrough") {
+      continue;
+    }
+    if (f.required || extras < 4) {
+      const val = sampleValueForField(f, "positive", suffix);
+      if (val !== undefined) {
+        fields[f.name] = val;
+        if (!f.required) extras++;
+      }
+    }
   }
   return fields;
 }
@@ -86,154 +124,226 @@ function buildFlexFormValues(plugin: PluginDef, suffix: string): Record<string, 
   return values;
 }
 
+export function isWholeTestingInstruction(instruction: string): boolean {
+  const lower = instruction.toLowerCase();
+  return (
+    lower.includes("test everything") ||
+    lower.includes("whole testing") ||
+    lower.includes("full test") ||
+    lower.includes("full qa") ||
+    lower.trim() === "all" ||
+    lower.trim() === "--all"
+  );
+}
+
 export function generateTestPlanWithRules(
   discovery: Discovery,
   instruction: string,
-  options: { maxCases?: number } = {},
+  options: { maxCases?: number; wholeTesting?: boolean } = {},
 ): TestPlan {
   const lower = instruction.toLowerCase();
-  const maxCases = options.maxCases ?? 8;
+  const wholeTesting = Boolean(options.wholeTesting) || isWholeTestingInstruction(instruction);
+  const maxCases = options.maxCases ?? (wholeTesting ? 40 : 10);
   const cases: TestCase[] = [];
   let idx = 1;
   const nextId = () => `tc-${String(idx++).padStart(3, "0")}`;
 
-  const wantsCustomOnly = lower.includes("custom");
-  const wantsNews = lower.includes("news");
-  const wantsPluginsOnly = lower.includes("plugin") && !lower.includes("content element");
-  const wantsAll = lower.includes("all");
+  // Detect whether the user explicitly asked for record tables
+  const namedTables = discovery.recordTables.filter(
+    (t) =>
+      lower.includes(t.table.toLowerCase()) ||
+      (t.table === "tt_address" && lower.includes("address")) ||
+      (t.table === "tx_news_domain_model_news" && (lower.includes("news record") || lower.includes("news table"))) ||
+      (t.table === "tx_news_domain_model_tag" && lower.includes("news tag")),
+  );
+  const asksAllRecords =
+    wholeTesting ||
+    lower.includes("all record") ||
+    lower.includes("custom tca") ||
+    lower.includes("record table") ||
+    /\b(records|tables)\b/.test(lower);
 
-  // 1. Check if instruction targets specific plugins (e.g. "test the news extension")
-  const matchedPlugins = discovery.plugins.filter((p) => {
-    if (wantsNews) return p.identifier.toLowerCase().includes("news");
-    if (wantsPluginsOnly) return true;
-    return lower.includes(p.identifier.toLowerCase()) || lower.includes(p.label.toLowerCase());
-  });
+  const selectedTables: RecordTableDef[] = [];
+  if (namedTables.length > 0 && !wholeTesting && !lower.includes("all record")) {
+    selectedTables.push(...namedTables);
+  } else if (asksAllRecords) {
+    // Prefer custom extension tables + tt_address + news records; skip root-only form_definition or backend_layout unless named
+    for (const t of discovery.recordTables) {
+      if (t.storage === "root" && !lower.includes(t.table.toLowerCase())) continue;
+      if (t.table === "backend_layout" && !lower.includes("backend_layout")) continue;
+      selectedTables.push(t);
+    }
+  } else if (namedTables.length > 0) {
+    selectedTables.push(...namedTables);
+  }
 
-  // 2. Select content elements
+  // Detect if user ONLY asked for record tables (e.g. "test tt_address" or "test table tx_myext_item" or "test news records")
+  const asksCEsExplicitly =
+    wholeTesting ||
+    lower.includes("content element") ||
+    /\bce(s)?\b/.test(lower) ||
+    /\b(text|header|bullets|table|html|textmedia|textpic)\b/.test(lower.replace(/table\s+[a-z0-9_]+/g, ""));
+  const asksPluginsExplicitly =
+    wholeTesting || lower.includes("plugin") || (lower.includes("news") && !lower.includes("news record") && !lower.includes("news table"));
+  const recordsOnly = selectedTables.length > 0 && !asksCEsExplicitly && !asksPluginsExplicitly;
+
+  // 1. Content Elements
+  const wantsCustomOnly = lower.includes("custom") && !wholeTesting && !asksAllRecords;
   let selectedCEs: ContentElementDef[] = [];
-  const wantsCEsExplicitly = lower.includes("content element") || lower.includes("ce") || /\b(text|header|bullets|table|html)\b/.test(lower);
-  if (!wantsPluginsOnly && (!wantsNews || wantsCEsExplicitly)) {
+  if (!recordsOnly && (!asksPluginsExplicitly || asksCEsExplicitly || !lower.includes("plugin"))) {
     if (wantsCustomOnly) {
       selectedCEs = discovery.contentElements.filter((c) => c.isCustom);
+    } else if (wholeTesting) {
+      const corePreferred = ["header", "text", "bullets", "html", "table", "textmedia"];
+      for (const ct of corePreferred) {
+        const found = discovery.contentElements.find((c) => c.ctype === ct);
+        if (found) selectedCEs.push(found);
+      }
+      // Include custom non-plugin CEs too
+      for (const ce of discovery.contentElements) {
+        if (ce.isCustom && !discovery.plugins.some((p) => p.ctype === ce.ctype) && !selectedCEs.some((s) => s.ctype === ce.ctype)) {
+          selectedCEs.push(ce);
+        }
+      }
     } else {
-      // Check if user named specific CTypes
-      const named = discovery.contentElements.filter((c) =>
-        lower.includes(` ${c.ctype.toLowerCase()}`) || lower.startsWith(c.ctype.toLowerCase()),
+      const namedCEs = discovery.contentElements.filter(
+        (c) =>
+          (lower.includes(` ${c.ctype.toLowerCase()}`) || lower.startsWith(c.ctype.toLowerCase())) &&
+          c.ctype !== "table" // avoid matching "test table tx_..."
       );
-      if (named.length > 0) {
-        selectedCEs = named;
-      } else {
-        // Default representative set of core + custom CEs
-        const preferredOrder = ["text", "header", "bullets", "table", "html", "textmedia", "textpic"];
-        for (const ct of preferredOrder) {
+      if (namedCEs.length > 0) {
+        selectedCEs = namedCEs;
+      } else if (!lower.includes("news") || asksCEsExplicitly) {
+        for (const ct of ["header", "text", "bullets", "html"]) {
           const found = discovery.contentElements.find((c) => c.ctype === ct);
           if (found) selectedCEs.push(found);
-        }
-        if (wantsAll) {
-          for (const ce of discovery.contentElements) {
-            if (!selectedCEs.some((s) => s.ctype === ce.ctype) && ce.ctype !== "div" && ce.ctype !== "shortcut") {
-              selectedCEs.push(ce);
-            }
-          }
         }
       }
     }
   }
 
-  // Generate positive + lifecycle cases for selected CEs
   for (const ce of selectedCEs) {
-    if (cases.length >= maxCases - 2) break;
+    if (cases.length >= maxCases) break;
     const suffix = `${ce.ctype}-${idx}`;
     const fields = buildPositiveFields(ce, suffix);
-    const expectedText = ce.ctype === "html"
-      ? [`QA HTML Block ${suffix}`]
-      : [String(fields.header)];
+    const expectedText = ce.ctype === "html" ? [`QA HTML Block ${suffix}`] : [String(fields.header)];
     if (typeof fields.bodytext === "string" && ce.ctype !== "html" && ce.ctype !== "table") {
       expectedText.push(fields.bodytext.split("\n")[0].slice(0, 40));
     }
-
     const isFirst = cases.length === 0;
     cases.push({
       id: nextId(),
       name: isFirst
         ? `${ce.label} (${ce.ctype}) — Full CRUD Lifecycle`
-        : `${ce.label} (${ce.ctype}) — Positive Create & Frontend Verify`,
+        : `${ce.label} (${ce.ctype}) — Create & Frontend Verify`,
       category: isFirst ? "lifecycle" : "positive",
       targetType: "content_element",
       ctype: ce.ctype,
       listType: null,
       wizardGroup: ce.group,
       description: isFirst
-        ? `Create ${ce.ctype}, verify on frontend, edit header, hide & unhide, and verify saved values.`
+        ? `Create ${ce.ctype}, verify on frontend, edit header, hide & unhide.`
         : `Create ${ce.ctype} with valid field values and verify frontend rendering.`,
       fields,
       flexFormFields: {},
-      actions: isFirst
-        ? ["create", "verify_frontend", "edit", "hide_unhide", "delete"]
-        : ["create", "verify_frontend"],
+      actions: isFirst ? ["create", "verify_frontend", "edit", "hide_unhide"] : ["create", "verify_frontend"],
       expectSaveSuccess: true,
       expectedFrontendText: expectedText,
     });
   }
 
-  // Add an edge-case test (Unicode + HTML escaping) on 'text' or first CE
-  const edgeTarget =
-    selectedCEs.find((c) => c.ctype === "text") ??
-    discovery.contentElements.find((c) => c.ctype === "text") ??
-    selectedCEs[0];
-  if (edgeTarget && cases.length < maxCases && !wantsPluginsOnly && !wantsNews) {
-    const suffix = `edge-${idx}`;
-    const headerVal = `QA Edge Café & "Quotes" ${suffix}`;
-    cases.push({
-      id: nextId(),
-      name: `${edgeTarget.label} (${edgeTarget.ctype}) — Edge Case Special Chars & Unicode`,
-      category: "edge",
-      targetType: "content_element",
-      ctype: edgeTarget.ctype,
-      listType: null,
-      wizardGroup: edgeTarget.group,
-      description: "Verify Unicode, quotes, and special characters save and render without encoding corruption or XSS.",
-      fields: {
-        header: headerVal,
-        ...(edgeTarget.fields.some((f) => f.name === "bodytext")
-          ? { bodytext: `Edge content with ümläuts & symbols ${suffix}` }
-          : {}),
-      },
-      flexFormFields: {},
-      actions: ["create", "verify_frontend"],
-      expectSaveSuccess: true,
-      expectedFrontendText: [`Edge Café`],
+  // 2. Plugins
+  if (!recordsOnly) {
+    const matchedPlugins = discovery.plugins.filter((p) => {
+      if (wholeTesting) return (p.identifier !== "form_formframework" || lower.includes("form")) && p.identifier !== "news_newsdetail" && p.identifier !== "news_newsselectedlist";
+      if (lower.includes("news")) return p.identifier.toLowerCase().includes("news");
+      if (lower.includes("plugin")) return true;
+      return lower.includes(p.identifier.toLowerCase());
     });
+    const pluginsToTest = wholeTesting
+      ? matchedPlugins.slice(0, 4)
+      : matchedPlugins.slice(0, 2);
+
+    for (const plugin of pluginsToTest) {
+      if (cases.length >= maxCases) break;
+      const suffix = `plugin-${idx}`;
+      const headerVal = `QA Plugin ${plugin.identifier} ${suffix}`;
+      cases.push({
+        id: nextId(),
+        name: `Plugin ${plugin.label} (${plugin.identifier}) — Configure & Verify`,
+        category: "plugin",
+        targetType: "plugin",
+        ctype: plugin.ctype,
+        listType: plugin.listType ?? null,
+        wizardGroup: plugin.identifier.startsWith("news_") ? "news" : "plugins",
+        description: `Create plugin ${plugin.identifier}, configure FlexForm (${plugin.flexFormFields.length} fields), save, and verify frontend.`,
+        fields: { header: headerVal },
+        flexFormFields: buildFlexFormValues(plugin, suffix),
+        actions: ["create", "verify_frontend"],
+        expectSaveSuccess: true,
+        expectedFrontendText: [headerVal],
+      });
+    }
   }
 
-  // Add plugin test cases (with FlexForm configuration)
-  const pluginsToTest =
-    matchedPlugins.length > 0
-      ? matchedPlugins.slice(0, Math.max(2, maxCases - cases.length))
-      : discovery.plugins.slice(0, 1);
-
-  for (const plugin of pluginsToTest) {
+  // 3. Record Tables (ONLY when explicitly asked or wholeTesting/--all)
+  const hasNewsPlugin = discovery.plugins.some((p) => p.ctype === "news_pi1" || p.identifier === "news_pi1");
+  for (const tbl of selectedTables) {
     if (cases.length >= maxCases) break;
-    const suffix = `plugin-${idx}`;
-    const headerVal = `QA Plugin ${plugin.identifier} ${suffix}`;
+    const suffix = `rec-${idx}`;
+    const fields = buildRecordFields(tbl, suffix);
+    const labelField = tbl.ctrl.label || "title";
+    const actions: TestCase["actions"] = ["create", "edit"];
+    if (tbl.ctrl.hiddenField) actions.push("hide_unhide");
+
     cases.push({
       id: nextId(),
-      name: `Plugin ${plugin.label} (${plugin.identifier}) — Configure & Verify`,
-      category: "plugin",
-      targetType: "plugin",
-      ctype: plugin.ctype,
-      listType: plugin.listType ?? null,
-      wizardGroup: plugin.identifier.startsWith("news_") ? "news" : "plugins",
-      description: `Create plugin ${plugin.identifier}, configure FlexForm fields (${plugin.flexFormFields.length} discovered), save, and verify no PHP/TYPO3 exceptions on frontend.`,
-      fields: { header: headerVal },
-      flexFormFields: buildFlexFormValues(plugin, suffix),
-      actions: ["create", "verify_frontend"],
+      name: `Record Table ${tbl.title} (${tbl.table}) — Create, Edit & Verify`,
+      category: "record",
+      targetType: "record",
+      ctype: "",
+      table: tbl.table,
+      labelField,
+      hiddenField: tbl.ctrl.hiddenField ?? null,
+      description: `Create a ${tbl.table} record via FormEngine in QA folder, verify DB save, edit ${labelField}, and test hide/unhide.`,
+      fields,
+      flexFormFields: {},
+      actions,
       expectSaveSuccess: true,
-      expectedFrontendText: [headerVal],
+      expectedFrontendText: [],
+      ...(tbl.table === "tx_news_domain_model_news" && hasNewsPlugin ? { verifyWithPluginCtype: "news_pi1" } : {}),
     });
   }
 
-  // Ensure at least one test case exists
+  // 4. Backend Module Smoke Checks (ONLY in wholeTesting / --all)
+  if (wholeTesting && discovery.modules.length > 0) {
+    const preferredModules = ["dashboard", "web_layout", "records", "web_list", "site_configuration", "media_management", "web_newsAdministration", "recycler"];
+    const smokeModules: string[] = [];
+    for (const id of preferredModules) {
+      if (discovery.modules.some((m) => m.identifier === id)) {
+        smokeModules.push(id);
+      }
+    }
+    for (const modId of smokeModules.slice(0, 6)) {
+      if (cases.length >= maxCases) break;
+      const mod = discovery.modules.find((m) => m.identifier === modId);
+      cases.push({
+        id: nextId(),
+        name: `Backend Module Smoke Check — ${mod?.title || modId} (${modId})`,
+        category: "module",
+        targetType: "module",
+        ctype: "",
+        moduleIdentifier: modId,
+        description: `Open backend module "${modId}" and confirm it renders without TYPO3/PHP exceptions.`,
+        fields: {},
+        flexFormFields: {},
+        actions: ["smoke_module"],
+        expectSaveSuccess: true,
+        expectedFrontendText: [],
+      });
+    }
+  }
+
   if (cases.length === 0) {
     cases.push({
       id: nextId(),
@@ -253,9 +363,10 @@ export function generateTestPlanWithRules(
   }
 
   return {
-    schemaVersion: "1.0",
+    schemaVersion: "1.1",
     generatedAt: new Date().toISOString(),
     instruction,
+    wholeTesting,
     aiProvider: "Rule-based",
     typo3Version: discovery.typo3Version,
     majorVersion: discovery.majorVersion,
