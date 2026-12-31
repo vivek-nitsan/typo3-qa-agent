@@ -1,3 +1,4 @@
+import { computeCoverage, coverageLimit } from "./coverage.js";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
@@ -5,7 +6,7 @@ import { Command } from "commander";
 import { generateRunId, loadConfig } from "./config.js";
 import { detectPhpCoverageDriver, runCodeCheck } from "./code/check.js";
 import { runCompare } from "./compare/compare.js";
-import { runCleanup } from "./qa/cleanup.js";
+import { keepQaUser, removeQaUsersAndFiles, runCleanup } from "./qa/cleanup.js";
 import { describeDiscovery, runDiscover } from "./qa/discover.js";
 import { logDiscoveryWarnings, parseDiscoveryLenient } from "./qa/discovery-parse.js";
 import { installExtension } from "./install-extension.js";
@@ -15,6 +16,10 @@ import { runQaSuite } from "./qa/run.js";
 import { applyEditorCredentials, ensureBackendUser, parseRole } from "./qa/user.js";
 import { writeHtmlReport } from "./report/html.js";
 import { Discovery, parseTestPlan } from "./types.js";
+import { runSetupCommand } from "./setup/command.js";
+import { buildRetestPlan, selectFailedCases } from "./report/retest.js";
+import { writeClientSummary } from "./report/summary.js";
+import { join } from "node:path";
 
 const program = new Command();
 program.option("--env-file <file>", "Read settings from this env file instead of ./.env (or set QA_ENV_FILE)");
@@ -33,6 +38,8 @@ program
   .option("--all", "Whole testing: all CEs, plugins, record tables, backend modules, and frontend checks")
   .option("--code <extPath>", "Also run optional code quality check (PHPStan, PHPUnit, Infection) on an extension")
   .option("--keep", "Skip cleanup after the run so you can inspect created QA records")
+  .option("--keep-user", "Keep the QA backend user and group after the run (default: remove them)")
+  .option("--max-cases <n>", "Maximum test cases (QA_MAX_CASES)")
   .option("--a11y-strict", "Fail the run if serious or critical axe-core accessibility violations are found")
   .option("-u, --url <url>", "Target TYPO3 base URL")
   .option("--cli <cmd>", "TYPO3 CLI command prefix (leave empty for UI-only cloud mode)")
@@ -96,8 +103,13 @@ program
       fromFile: opts.plan ? resolve(opts.plan) : undefined,
       outFile: planPath,
       wholeTesting,
+      maxCases: opts.maxCases ? Number(opts.maxCases) : undefined,
     });
     console.log(`[2/4 plan]     ${plan.testCases.length} test case(s) via ${plan.aiProvider}${plan.aiModel ? ` (${plan.aiModel})` : ""}`);
+    const coverage = computeCoverage(discovery, plan, coverageLimit(opts.maxCases ? Number(opts.maxCases) : undefined, wholeTesting));
+    writeFileSync(resolve(outBase, "coverage.json"), JSON.stringify(coverage, null, 2), "utf8");
+    console.log(`[2/4 plan]     Coverage: ${coverage.groups.map((g) => g.group + " " + g.tested + "/" + g.possible).join(", ")}`);
+    if (coverage.limited) console.warn(`[2/4 plan]     WARNING: ${coverage.message}`);
 
     // 3. Run
     const result = await runQaSuite({
@@ -134,6 +146,14 @@ program
     } else {
       console.log(`[4/4 cleanup]  Skipped (${config.dryRun ? "dry-run" : "--keep"}).`);
     }
+    if (!config.dryRun) {
+      if (keepQaUser(opts.keepUser)) {
+        console.log("[4/4 cleanup]  QA user kept (--keep-user or QA_KEEP_USER).");
+      } else {
+        const note = removeQaUsersAndFiles(config);
+        if (note) console.log(`[4/4 cleanup]  ${note}`);
+      }
+    }
 
     console.log(`\nReport: ${htmlPath}`);
     if (result.summary.failed > 0) {
@@ -152,18 +172,31 @@ program
   .option("--baseline-discover <file>", "Baseline discovery JSON path")
   .option("--candidate-discover <file>", "Candidate discovery JSON path")
   .option("--slugs <list>", "Comma-separated slugs to compare instead of crawling")
-  .option("--max-pages <n>", "Max pages to crawl on baseline", "10")
+  .option("--max-pages <n>", "Max pages to crawl on baseline (default 10, or 30 for staging vs live)")
   .option("--mask <selectors>", "Comma-separated CSS selectors to mask in screenshots")
   .option("--provider <mode>", "Optional AI provider override: rules | auto | grok | cursor")
   .option("--verdict-from-file <file>", "Load CompareVerdict JSON written by host agent or human")
   .option("--run-id <id>", "Explicit run ID")
   .option("-o, --out-dir <dir>", "Output directory")
   .action(async (posBase: string | undefined, posCand: string | undefined, opts) => {
-    const baselineUrl = posBase || opts.baseline;
-    const candidateUrl = posCand || opts.candidate;
-    if (!baselineUrl || !candidateUrl) {
-      throw new Error("Provide baseline and candidate URLs: qa-agent compare <baselineUrl> <candidateUrl>");
+    const mode = (process.env.QA_MODE ?? "").trim();
+    let baselineUrl = posBase || opts.baseline;
+    let candidateUrl = posCand || opts.candidate;
+    let stagingLive = false;
+    if (!baselineUrl && !candidateUrl && mode === "upgrade") {
+      baselineUrl = process.env.QA_OLD_URL;
+      candidateUrl = process.env.QA_NEW_URL;
+      if (baselineUrl && candidateUrl) console.log(`[compare] Upgrade ${process.env.QA_SOURCE_VERSION ?? "?"} -> ${process.env.QA_TARGET_VERSION ?? "?"}: ${baselineUrl} (old) vs ${candidateUrl} (new)`);
+    } else if (!baselineUrl && !candidateUrl && mode === "staging-live") {
+      baselineUrl = process.env.QA_LIVE_URL;
+      candidateUrl = process.env.QA_STAGING_URL;
+      stagingLive = true;
+      if (baselineUrl && candidateUrl) console.log(`[compare] Staging vs live: ${candidateUrl} (staging) vs ${baselineUrl} (live, read-only)`);
     }
+    if (!baselineUrl || !candidateUrl) {
+      throw new Error("Provide baseline and candidate URLs: qa-agent compare <baselineUrl> <candidateUrl> (or run setup with mode upgrade / staging-live)");
+    }
+    const maxPagesDefault = stagingLive || mode === "staging-live" ? Number(process.env.QA_COMPARE_MAX_PAGES) || 30 : 10;
 
     const config = loadConfig({
       ...(opts.provider ? { aiProvider: opts.provider } : {}),
@@ -178,7 +211,8 @@ program
       candidateDiscoverFile: opts.candidateDiscover ? resolve(opts.candidateDiscover) : undefined,
       verdictFromFile: opts.verdictFromFile ? resolve(opts.verdictFromFile) : undefined,
       slugs: opts.slugs ? String(opts.slugs).split(",").map((s) => s.trim()).filter(Boolean) : undefined,
-      maxPages: Number(opts.maxPages) || 10,
+      maxPages: opts.maxPages !== undefined ? Number(opts.maxPages) || maxPagesDefault : maxPagesDefault,
+      stagingLive,
       maskSelectors: opts.mask ? String(opts.mask).split(",").map((s) => s.trim()).filter(Boolean) : [],
       outDir: opts.outDir,
       runId: opts.runId,
@@ -455,6 +489,7 @@ program
   .option("--manifest <file>", "Path to qa-manifest.json (required for UI cleanup when CLI is absent)")
   .option("--dry-run", "List matching records without deleting")
   .option("--hard", "Hard-delete rows after DataHandler soft-delete")
+  .option("--keep-user", "Keep the QA backend user and group")
   .action(async (opts) => {
     const config = loadConfig({
       ...(opts.url ? { baseUrl: opts.url } : {}),
@@ -469,10 +504,115 @@ program
       hard: Boolean(opts.hard),
     });
     console.log(`[cleanup] ${res.details}`);
+    if (!keepQaUser(opts.keepUser)) {
+      const note = removeQaUsersAndFiles(config, Boolean(opts.dryRun));
+      if (note) console.log(`[cleanup] ${note}`);
+    }
+  });
+
+// ====================================================
+// SETUP: browser page (default), --cli questions, or flags for headless use
+// ====================================================
+program
+  .command("setup")
+  .description("Open the setup page in the browser (or use --cli / flags) and save <project>/.qa-agent/.env")
+  .option("--project <dir>", "TYPO3 project folder (default: detected from the current folder)")
+  .option("--cli", "Ask the setup questions in the terminal instead of the browser")
+  .option("--no-open", "Do not open the browser, only print the setup URL")
+  .option("--port <n>", "Port for the setup page (default 4321, or a free port)")
+  .option("--non-interactive", "Save the given flags without questions or browser")
+  .option("--print", "Show the saved settings (passwords shown only as set/not set)")
+  .option("--test", "Run the connection checks after saving (non-interactive or --cli)")
+  .option("--install-type <type>", "composer | classic")
+  .option("--typo3-cli <cmd>", "TYPO3 CLI command")
+  .option("--mode <mode>", "local | staging-live | upgrade")
+  .option("--url <url>", "Local / test site URL")
+  .option("--be-login <mode>", "auto (create qa_bot) | existing")
+  .option("--be-user <name>", "Existing backend username")
+  .option("--be-password <password>", "Existing backend password")
+  .option("--staging-url <url>", "Staging URL")
+  .option("--live-url <url>", "Live URL (read-only)")
+  .option("--old-url <url>", "Old site URL (upgrade, read-only)")
+  .option("--new-url <url>", "New site URL (upgrade)")
+  .option("--source-version <major>", "Upgrade source version: 11 | 12 | 13 | 14")
+  .option("--target-version <major>", "Upgrade target version: 11 | 12 | 13 | 14")
+  .option("--local-http-user <user>", "Basic auth user for the local site")
+  .option("--local-http-password <password>", "Basic auth password for the local site")
+  .option("--staging-http-user <user>", "Basic auth user for staging")
+  .option("--staging-http-password <password>", "Basic auth password for staging")
+  .option("--live-http-user <user>", "Basic auth user for live")
+  .option("--live-http-password <password>", "Basic auth password for live")
+  .option("--old-http-user <user>", "Basic auth user for the old site")
+  .option("--old-http-password <password>", "Basic auth password for the old site")
+  .option("--new-http-user <user>", "Basic auth user for the new site")
+  .option("--new-http-password <password>", "Basic auth password for the new site")
+  .option("--live-be-user <user>", "Optional read-only backend user on live")
+  .option("--live-be-password <password>", "Optional read-only backend password on live")
+  .option("--old-be-user <user>", "Optional read-only backend user on the old site")
+  .option("--old-be-password <password>", "Optional read-only backend password on the old site")
+  .option("--confirm-not-production", "Confirm the staging/new host is not production (adds it to QA_ALLOWED_HOSTS)")
+  .option("--max-pages <n>", "Max pages for staging vs live / compare")
+  .action(async (opts) => {
+    await runSetupCommand(opts);
+  });
+
+// ====================================================
+// RETEST: rerun only the failed cases of an earlier run
+// ====================================================
+program
+  .command("retest <reportDir>")
+  .description("Rerun only the failed test cases of an earlier run (report folder or results.json)")
+  .option("--keep", "Skip cleanup after the run")
+  .option("-o, --out-dir <dir>", "Output directory")
+  .action(async (reportDir: string, opts) => {
+    const sel = selectFailedCases(reportDir);
+    if (sel.failedIds.length === 0) {
+      console.log("[retest] No failed cases in " + sel.reportDir + ". Nothing to retest.");
+      return;
+    }
+    const plan = buildRetestPlan(sel);
+    console.log("[retest] Retesting " + plan.testCases.length + " failed case(s): " + sel.failedNames.join(", "));
+    const config = loadConfig({ ...(opts.outDir ? { outputDir: opts.outDir } : {}) });
+    const ok = await ensureBackendUser(config, { role: "admin", create: false });
+    if (!ok) throw new Error("Backend login check failed. Stopping before creating QA data.");
+    const runId = generateRunId();
+    const outBase = resolve(opts.outDir ?? config.outputDir, "qa-" + runId);
+    mkdirSync(outBase, { recursive: true });
+    writeFileSync(resolve(outBase, "plan.json"), JSON.stringify(plan, null, 2), "utf8");
+    const discoveryFile = join(sel.reportDir, "discovery.json");
+    const discovery = existsSync(discoveryFile)
+      ? parseDiscoveryLenient(JSON.parse(readFileSync(discoveryFile, "utf8"))).discovery
+      : await runDiscover({ config, outFile: resolve(outBase, "discovery.json") });
+    if (existsSync(discoveryFile)) copyFileSync(discoveryFile, resolve(outBase, "discovery.json"));
+    const result = await runQaSuite({ plan, discovery, config, runId, outDir: opts.outDir });
+    const htmlPath = writeHtmlReport(resolve(outBase, "results.json"), resolve(outBase, "report.html"));
+    console.log("[retest] " + result.summary.passed + "/" + result.summary.total + " passed, " + result.summary.failed + " failed.");
+    if (!opts.keep) {
+      const clean = await runCleanup({ runId, config, manifestPath: result.manifestPath ?? undefined, hard: Boolean(config.typo3Cli), applicationContext: discovery.applicationContext });
+      console.log("[retest] Cleanup: " + clean.details);
+    }
+    console.log("\nReport: " + htmlPath);
+    if (result.summary.failed > 0) process.exitCode = 1;
+  });
+
+// ====================================================
+// SUMMARY: plain-language client summary (HTML + PDF)
+// ====================================================
+program
+  .command("summary <reportDir>")
+  .description("Write a plain-language client summary (client-summary.html and client-summary.pdf) for a report folder")
+  .option("--client <name>", "Client name")
+  .option("--language <lang>", "en | de")
+  .option("--no-pdf", "Only write the HTML summary")
+  .action(async (reportDir: string, opts) => {
+    const out = await writeClientSummary({ reportDir, clientName: opts.client, language: opts.language, pdf: opts.pdf !== false });
+    console.log("[summary] " + out.html);
+    if (out.pdf) console.log("[summary] " + out.pdf);
   });
 
 program
   .command("install-extension <projectDir>")
+
   .description("Copy the companion extension into <projectDir>/packages/qa_agent and install it (ddev composer require, extension:setup, cache:flush)")
   .option("--copy-only", "Only copy the extension into packages/qa_agent")
   .action((projectDir: string, opts) => {

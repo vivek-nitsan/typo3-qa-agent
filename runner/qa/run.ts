@@ -1,4 +1,8 @@
+import { readCreatedQaUsers } from "./user.js";
+import { runPhpHelperOrThrow } from "../php-helper.js";
+import { newQaContext } from "../http-auth.js";
 import { execSync } from "node:child_process";
+import { appendFileSync } from "node:fs";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright";
@@ -39,6 +43,15 @@ export interface QaManifest {
   qaPageUid?: number;
   qaFolderUid?: number;
   records: { table: string; uid: number; pid: number }[];
+  createdUsers?: { uid?: number; username: string; role: string; groupUid?: number }[];
+}
+
+function splitArgs(text: string): string[] {
+  const out: string[] = [];
+  const re = /"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) out.push(m[1] !== undefined ? m[1] : m[2] !== undefined ? m[2] : m[3]);
+  return out;
 }
 
 function createFixtureViaCli(
@@ -47,19 +60,30 @@ function createFixtureViaCli(
   runId: string,
   extraArgs = "",
 ): { uid: number; slug?: string; site?: Site | null } {
-  const cmd = `${cli} qa:fixture --action=${action} --run-id=${runId} ${extraArgs}`;
-  const raw = execSync(cmd, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], cwd: typo3CliCwd() });
+  const raw = runPhpHelperOrThrow(cli, ["qa:fixture", `--action=${action}`, `--run-id=${runId}`, ...splitArgs(extraArgs)]);
   return JSON.parse(raw.slice(raw.indexOf("{"))) as { uid: number; slug?: string; site?: Site | null };
 }
 
 function verifyDbRow(cli: string, table: string, uid: number, runId: string): Record<string, unknown> | null {
   try {
-    const cmd = `${cli} qa:fixture --action=verify --run-id=${runId} --table=${table} --uid=${uid}`;
-    const raw = execSync(cmd, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], cwd: typo3CliCwd() });
+    const raw = runPhpHelperOrThrow(cli, ["qa:fixture", "--action=verify", `--run-id=${runId}`, `--table=${table}`, `--uid=${uid}`]);
     const parsed = JSON.parse(raw.slice(raw.indexOf("{"))) as { record?: Record<string, unknown> | null; row?: Record<string, unknown> | null };
     return parsed.record ?? parsed.row ?? null;
   } catch {
     return null;
+  }
+}
+
+/** Append one finished case to progress.jsonl (used by the dashboard live progress). */
+function appendProgress(outDir: string, result: TestCaseResult): void {
+  try {
+    appendFileSync(
+      join(outDir, "progress.jsonl"),
+      JSON.stringify({ id: result.id, name: result.name, status: result.status, durationMs: result.durationMs, screenshots: result.screenshots ?? [], details: result.details }) + "\n",
+      "utf8",
+    );
+  } catch {
+    // progress is optional
   }
 }
 
@@ -191,7 +215,7 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
   const secrets = [config.bePassword, config.xaiApiKey].filter((s): s is string => Boolean(s));
 
   const browser = await chromium.launch({ headless: config.headless });
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const context = await newQaContext(browser, { viewport: { width: 1440, height: 900 } });
   if (options.recordTrace) {
     await context.tracing.start({ screenshots: true, snapshots: true });
   }
@@ -637,6 +661,7 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
         screenshots: tcScreenshots,
         issues: tcIssues,
       });
+      appendProgress(outDir, results[results.length - 1]);
     }
 
     // Run axe-core accessibility audit on the frontend QA page (non-blocking unless --a11y-strict)
@@ -689,6 +714,7 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
   }
 
   const manifestPath = join(outDir, "qa-manifest.json");
+  manifest.createdUsers = readCreatedQaUsers();
   writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
 
   const summary = {

@@ -1,3 +1,5 @@
+import { newQaContext } from "../http-auth.js";
+import { blockWrites, findBrokenLinks, mainText } from "./readonly.js";
 import { parseDiscoveryLenient } from "../qa/discovery-parse.js";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -29,6 +31,8 @@ export interface CompareOptions {
   pixelThreshold?: number;
   outDir?: string;
   runId?: string;
+  /** Staging vs live comparison: both sites are only read. */
+  stagingLive?: boolean;
 }
 
 async function capturePage(
@@ -38,6 +42,8 @@ async function capturePage(
   maskSelectors: string[],
 ): Promise<{
   status: number;
+  title: string;
+  brokenLinks: string[];
   text: string;
   consoleErrors: string[];
   failedRequests: string[];
@@ -60,6 +66,8 @@ async function capturePage(
   page.on("response", onResponse);
 
   let status = 0;
+  let title = "";
+  let brokenLinks: string[] = [];
   let text = "";
   try {
     const resp = await page.goto(url, { waitUntil: "networkidle", timeout: 25000 });
@@ -74,7 +82,9 @@ async function capturePage(
       mask: maskLocators,
     });
 
-    text = await page.locator("body").innerText().catch(() => "");
+    text = await mainText(page);
+    title = await page.title().catch(() => "");
+    brokenLinks = await findBrokenLinks(page, url);
   } catch (err) {
     consoleErrors.push(`Navigation error: ${err instanceof Error ? err.message : String(err)}`);
   } finally {
@@ -83,7 +93,7 @@ async function capturePage(
     page.off("response", onResponse);
   }
 
-  return { status, text, consoleErrors, failedRequests };
+  return { status, title, brokenLinks, text, consoleErrors, failedRequests };
 }
 
 export async function runCompare(options: CompareOptions): Promise<CompareResult> {
@@ -119,7 +129,10 @@ export async function runCompare(options: CompareOptions): Promise<CompareResult
   const changelog = getChangelogChain(baseMajor, candMajor);
 
   const browser = await chromium.launch({ headless: options.config.headless });
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const context = await newQaContext(browser, { viewport: { width: 1440, height: 900 } });
+  const blockedWrites: string[] = [];
+  // Compare never writes: live/old (baseline) and staging/new (candidate) are only read.
+  await blockWrites(context, blockedWrites);
   const basePage = await context.newPage();
   const candPage = await context.newPage();
 
@@ -163,20 +176,24 @@ export async function runCompare(options: CompareOptions): Promise<CompareResult
       const textDiff = diffTextContent(baseCap.text, candCap.text);
       const newConsole = candCap.consoleErrors.filter((e) => !baseCap.consoleErrors.includes(e));
       const newNet = candCap.failedRequests.filter((e) => !baseCap.failedRequests.includes(e));
+      const newBroken = candCap.brokenLinks.filter((e) => !baseCap.brokenLinks.includes(e));
+      const titleDiffers = baseCap.status < 400 && candCap.status < 400 && baseCap.title.trim() !== candCap.title.trim();
 
       let classification: PageCompare["classification"] = "expected";
       let reason = "Page matches baseline.";
-      if ((baseCap.status < 400 && candCap.status >= 400) || newConsole.length > 0 || newNet.length > 0 || textDiff.similarity < 0.85) {
+      if ((baseCap.status < 400 && candCap.status >= 400) || newConsole.length > 0 || newNet.length > 0 || newBroken.length > 0 || textDiff.similarity < 0.85) {
         classification = "regression";
         reason =
           candCap.status >= 400
             ? `HTTP status regressed (${baseCap.status} -> ${candCap.status}).`
             : newConsole.length > 0 || newNet.length > 0
               ? `New runtime errors (${newConsole.length} console, ${newNet.length} network).`
-              : `Major text divergence (similarity ${Math.round(textDiff.similarity * 100)}%).`;
-      } else if (pixelDiffRatio > 0.05 || textDiff.similarity < 0.98) {
+              : newBroken.length > 0
+                ? `New broken links on the candidate (${newBroken.length}).`
+                : `Major text divergence (similarity ${Math.round(textDiff.similarity * 100)}%).`;
+      } else if (pixelDiffRatio > 0.05 || textDiff.similarity < 0.98 || titleDiffers) {
         classification = "cosmetic";
-        reason = `Minor visual/text difference (pixel diff ${(pixelDiffRatio * 100).toFixed(1)}%, text similarity ${Math.round(textDiff.similarity * 100)}%).`;
+        reason = `${titleDiffers ? `Title differs ("${baseCap.title}" vs "${candCap.title}"). ` : ""}Minor visual/text difference (pixel diff ${(pixelDiffRatio * 100).toFixed(1)}%, text similarity ${Math.round(textDiff.similarity * 100)}%).`;
       }
 
       if (candCap.status < 400) {
@@ -188,6 +205,10 @@ export async function runCompare(options: CompareOptions): Promise<CompareResult
         candidateUrl: `${candidateUrl}${slug}`,
         baselineStatus: baseCap.status,
         candidateStatus: candCap.status,
+        baselineTitle: baseCap.title,
+        candidateTitle: candCap.title,
+        baselineBrokenLinks: baseCap.brokenLinks,
+        candidateBrokenLinks: candCap.brokenLinks,
         pixelDiffRatio,
         pixelDiffPixels,
         totalPixels,
@@ -207,6 +228,12 @@ export async function runCompare(options: CompareOptions): Promise<CompareResult
     }
   } finally {
     await browser.close();
+  }
+  if (blockedWrites.length > 0) {
+    console.log(`[compare] Blocked ${blockedWrites.length} write request(s) during read-only compare.`);
+  }
+  if (options.stagingLive) {
+    console.log("[compare] Staging vs live: both sites were only read (no backend writes, no form submits).");
   }
 
   let verdict;

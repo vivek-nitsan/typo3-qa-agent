@@ -1,7 +1,9 @@
+import { runPhpHelper } from "../php-helper.js";
+import { newQaContext, qaFetch } from "../http-auth.js";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { chromium } from "playwright";
 import { getAdapterForVersion } from "../adapters/index.js";
@@ -82,7 +84,7 @@ export async function checkBackendLogin(config: QaConfig, user: string, password
     return { status: "failed", reason: "username or password is not configured" };
   }
   try {
-    await fetch(`${config.baseUrl}/typo3`, { redirect: "manual", signal: AbortSignal.timeout(10000) });
+    await qaFetch(`${config.baseUrl}/typo3`, { redirect: "manual", signal: AbortSignal.timeout(10000) });
   } catch (err) {
     // DDEV may use a local certificate that Node does not trust; the browser check can still proceed.
     if (!isLocalDdev(config.baseUrl)) {
@@ -91,7 +93,7 @@ export async function checkBackendLogin(config: QaConfig, user: string, password
   }
   const browser = await chromium.launch({ headless: true });
   try {
-    const context = await browser.newContext({ ignoreHTTPSErrors: isLocalDdev(config.baseUrl) });
+    const context = await newQaContext(browser, { ignoreHTTPSErrors: isLocalDdev(config.baseUrl) });
     const page = await context.newPage();
     try {
       await getAdapterForVersion(14).login(page, config.baseUrl, user, password);
@@ -134,16 +136,15 @@ export function callUserCommand(
     throw new Error("Invalid QA backend username.");
   }
   // The password travels only through stdin. Never put it in the command line.
-  const command = `${cli} qa:user --username=${username} --role=${role} --password-stdin${reset ? " --reset-password" : ""}`;
-  const proc = spawnSync(command, {
-    shell: true,
-    input: password + "\n",
-    encoding: "utf8",
-    timeout: 120000,
-    env: process.env,
-    stdio: ["pipe", "pipe", "pipe"],
-    cwd: typo3CliCwd(),
-  });
+  const helperArgs = ["user", `--username=${username}`, `--role=${role}`, "--password-stdin", ...(reset ? ["--reset-password"] : [])];
+  const proc = (() => {
+    try {
+      const r = runPhpHelper(cli, helperArgs, { input: password + "\n" });
+      return { status: r.status, stdout: r.stdout, stderr: r.stderr, error: undefined as Error | undefined };
+    } catch (e) {
+      return { status: 1, stdout: "", stderr: (e as Error).message, error: e as Error };
+    }
+  })();
   const stdout = redactSecrets(proc.stdout ?? "", [password]);
   const stderr = redactSecrets(proc.stderr ?? "", [password]);
   let parsed: ProvisionResult | undefined;
@@ -273,6 +274,9 @@ export async function ensureBackendUser(config: QaConfig, options: EnsureUserOpt
     return false;
   }
 
+  if (res.status === "created" || res.status === "password-reset") {
+    recordCreatedQaUser(res.uid, username, role, res.groupUid);
+  }
   const envPath = resolve(options.envPath ?? selectedEnvFile() ?? ".env");
   writeEnvCredentials(envPath, { [keys.user]: username, [keys.password]: password });
   process.env[keys.user] = username;
@@ -290,4 +294,30 @@ export async function ensureBackendUser(config: QaConfig, options: EnsureUserOpt
   }
   deps.log(`${label}: ${username} can log in ✓`);
   return true;
+}
+
+/** Users created by the QA agent, listed in <project>/.qa-agent/created-users.json and copied into each run manifest. */
+export function createdUsersFile(): string {
+  const env = selectedEnvFile();
+  const dir = env ? dirname(resolve(env)) : resolve(process.env.QA_PROJECT_DIR ?? process.cwd(), ".qa-agent");
+  return join(dir, "created-users.json");
+}
+
+export function readCreatedQaUsers(): { uid?: number; username: string; role: string; groupUid?: number }[] {
+  const file = createdUsersFile();
+  if (!existsSync(file)) return [];
+  try {
+    const data = JSON.parse(readFileSync(file, "utf8"));
+    return Array.isArray(data) ? data : [];
+  } catch {
+    return [];
+  }
+}
+
+function recordCreatedQaUser(uid: number | undefined, username: string, role: string, groupUid?: number): void {
+  const list = readCreatedQaUsers().filter((u) => u.username !== username);
+  list.push({ uid, username, role, ...(groupUid ? { groupUid } : {}) });
+  const file = createdUsersFile();
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(list, null, 2), "utf8");
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Single entrypoint for the TYPO3 QA skill. Run it from inside a TYPO3 project.
-# Usage: qa.sh [--yes] <doctor|discover|plan|run|test|compare|code|cleanup|report> [args...]
+# Usage: qa.sh [--yes] <setup|doctor|discover|plan|run|test|compare|code|cleanup|report> [args...]
 set -euo pipefail
 
 log() { printf '[qa.sh] %s\n' "$*" >&2; }
@@ -20,10 +20,9 @@ if [ -z "$SUB" ] || [ "$SUB" = "--help" ] || [ "$SUB" = "-h" ] || [ "$SUB" = "he
   cat >&2 <<'EOF'
 Usage: qa.sh [--yes] <command> [options]
 
-Commands: doctor, discover, plan, run, test, compare, code, cleanup, report
+Commands: setup, doctor, discover, plan, run, test, compare, code, cleanup, report, update
 Run this from inside a TYPO3 project. The first run installs the runner into
 ~/.typo3-qa-agent (or reuses QA_AGENT_HOME) and configures the current project.
---yes confirms installing the companion extension into this project.
 EOF
   exit 0
 fi
@@ -59,30 +58,75 @@ if [ ! -f "$AGENT_HOME/runner/cli.ts" ]; then
   fi
   log "Installing the TYPO3 QA runner into $AGENT_HOME ..."
   mkdir -p "$(dirname "$AGENT_HOME")"
-  if ! git clone --quiet git@github.com:vivek-nitsan/typo3-qa-agent.git "$AGENT_HOME" >/dev/null 2>&1; then
+  if ! git clone --quiet https://github.com/vivek-nitsan/typo3-qa-agent.git "$AGENT_HOME" >/dev/null 2>&1; then
     rm -rf "$AGENT_HOME"
-    if ! git clone --quiet https://github.com/vivek-nitsan/typo3-qa-agent.git "$AGENT_HOME" >/dev/null 2>&1; then
+    if ! git clone --quiet git@github.com:vivek-nitsan/typo3-qa-agent.git "$AGENT_HOME" >/dev/null 2>&1; then
       rm -rf "$AGENT_HOME"
-      die "Could not clone vivek-nitsan/typo3-qa-agent. The repository is private; make sure git can access it (SSH key or GitHub login), or set QA_AGENT_HOME to an existing clone."
+      die "Could not clone https://github.com/vivek-nitsan/typo3-qa-agent. Check the network, or set QA_AGENT_HOME to an existing clone."
     fi
   fi
   install_deps
 else
-  # Later calls update quietly. Local clones used through QA_AGENT_HOME are left as they are
-  # unless QA_AGENT_UPDATE=1.
-  if [ -d "$AGENT_HOME/.git" ] && { [ -z "${QA_AGENT_HOME:-}" ] || [ "${QA_AGENT_UPDATE:-0}" = "1" ]; }; then
-    git -C "$AGENT_HOME" pull --ff-only --quiet >/dev/null 2>&1 || true
-  fi
+  # Pinned to a release tag. Nothing is pulled unless "qa.sh update" or QA_AGENT_VERSION=latest.
   if [ ! -d "$AGENT_HOME/node_modules" ] || [ ! -x "$AGENT_HOME/node_modules/.bin/tsx" ]; then
     install_deps
   fi
 fi
 
+
+# ---------------------------------------------------------------------------
+# Version pin: use the release tag of this skill (VERSION next to the skill), or QA_AGENT_VERSION.
+# ---------------------------------------------------------------------------
+SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+SKILL_VERSION=""
+[ -f "$SKILL_DIR/VERSION" ] && SKILL_VERSION="$(tr -d '[:space:]' < "$SKILL_DIR/VERSION")"
+[ -n "$SKILL_VERSION" ] || { [ -f "$AGENT_HOME/VERSION" ] && SKILL_VERSION="$(tr -d '[:space:]' < "$AGENT_HOME/VERSION")"; }
+WANT="${QA_AGENT_VERSION:-}"
+if [ "$SUB" = "update" ]; then
+  WANT="${2:-latest}"
+fi
+[ -n "$WANT" ] || WANT="v${SKILL_VERSION:-2.0.0}"
+if [ -d "$AGENT_HOME/.git" ] && [ -z "${QA_AGENT_HOME:-}" ]; then
+  CURRENT_REF="$(git -C "$AGENT_HOME" describe --tags --exact-match 2>/dev/null || git -C "$AGENT_HOME" rev-parse --abbrev-ref HEAD)"
+  if [ "$WANT" = "latest" ]; then
+    if [ "$SUB" = "update" ] || [ -n "${QA_AGENT_VERSION:-}" ]; then
+      git -C "$AGENT_HOME" fetch --tags --quiet >/dev/null 2>&1 || true
+      LATEST_TAG="$(git -C "$AGENT_HOME" tag --list 'v*' --sort=-v:refname | head -n 1)"
+      if [ -n "$LATEST_TAG" ] && [ "$LATEST_TAG" != "$CURRENT_REF" ]; then
+        git -C "$AGENT_HOME" checkout --quiet "$LATEST_TAG" && install_deps
+        log "Runner updated to $LATEST_TAG."
+      fi
+    fi
+  elif [ "$CURRENT_REF" != "$WANT" ]; then
+    if git -C "$AGENT_HOME" rev-parse -q --verify "refs/tags/$WANT" >/dev/null 2>&1 || git -C "$AGENT_HOME" fetch --tags --quiet >/dev/null 2>&1; then
+      if git -C "$AGENT_HOME" rev-parse -q --verify "refs/tags/$WANT" >/dev/null 2>&1; then
+        git -C "$AGENT_HOME" checkout --quiet "$WANT" && install_deps
+      else
+        log "Release tag $WANT not found; keeping the installed runner."
+      fi
+    fi
+  fi
+fi
+if [ "$SUB" = "update" ]; then
+  log "Runner: $(cat "$AGENT_HOME/VERSION" 2>/dev/null || echo unknown) at $(git -C "$AGENT_HOME" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+  exit 0
+fi
+
 # ---------------------------------------------------------------------------
 # 2. Current TYPO3 project
 # ---------------------------------------------------------------------------
+# Composer install (composer.json requires typo3/cms-core) or classic install (typo3conf/ + core sources).
 is_typo3_project() {
-  [ -f "$1/composer.json" ] && grep -q '"typo3/cms-core"' "$1/composer.json"
+  if [ -f "$1/composer.json" ] && grep -q '"typo3/cms-core"' "$1/composer.json"; then return 0; fi
+  if [ -d "$1/vendor/typo3/cms-core" ]; then return 0; fi
+  if [ -d "$1/typo3conf" ] && { [ -d "$1/typo3/sysext" ] || [ -e "$1/typo3_src" ]; }; then return 0; fi
+  return 1
+}
+
+is_classic_project() {
+  if [ -f "$1/composer.json" ] && grep -q '"typo3/cms-core"' "$1/composer.json"; then return 1; fi
+  if [ -d "$1/vendor/typo3/cms-core" ]; then return 1; fi
+  [ -d "$1/typo3conf" ]
 }
 
 PROJECT=""
@@ -97,7 +141,7 @@ if [ -z "$PROJECT" ]; then
   if [ -n "${QA_PROJECT_DIR:-}" ] && is_typo3_project "$QA_PROJECT_DIR"; then
     PROJECT="$(cd "$QA_PROJECT_DIR" && pwd -P)"
   else
-    die "No TYPO3 project found. Run qa.sh from inside a project whose composer.json requires typo3/cms-core."
+    die "No TYPO3 project found. Run qa.sh from inside a TYPO3 project (Composer or classic with typo3conf/)."
   fi
 fi
 
@@ -171,8 +215,11 @@ if [ -z "$(env_get QA_BASE_URL)" ]; then
   if [ -z "$URL" ] && [ -n "${QA_BASE_URL:-}" ]; then
     URL="${QA_BASE_URL%/}"
   fi
-  if [ -z "$URL" ]; then
-    die "Could not detect the site URL. Set QA_BASE_URL=https://your-site and run again."
+  if [ -z "$URL" ] && [ "$SUB" != "setup" ]; then
+    log "SETUP_REQUIRED: could not detect the site URL."
+    log "Tell the user, then run: scripts/qa.sh setup   (opens a setup page in the browser)"
+    log "Without a browser use: scripts/qa.sh setup --cli   or flags, e.g. scripts/qa.sh setup --url https://example.ddev.site"
+    exit 4
   fi
   env_set QA_BASE_URL "$URL"
 elif [ -n "${QA_BASE_URL:-}" ] && [ "${QA_BASE_URL%/}" != "$(env_get QA_BASE_URL)" ]; then
@@ -180,11 +227,23 @@ elif [ -n "${QA_BASE_URL:-}" ] && [ "${QA_BASE_URL%/}" != "$(env_get QA_BASE_URL
 fi
 
 env_set QA_PROJECT_DIR "$PROJECT"
-if [ "$DDEV" = "1" ]; then
+CLASSIC=0
+if is_classic_project "$PROJECT"; then CLASSIC=1; fi
+SAVED_CLI="$(env_get QA_TYPO3_CLI)"
+if [ -n "$SAVED_CLI" ] && grep -q '^QA_MODE=' "$ENV_FILE" 2>/dev/null; then
+  : # CLI chosen in setup: keep it.
+elif [ "$CLASSIC" = "1" ]; then
+  if [ "$DDEV" = "1" ]; then
+    env_set QA_TYPO3_CLI "ddev exec typo3/sysext/core/bin/typo3"
+  else
+    env_set QA_TYPO3_CLI "php typo3/sysext/core/bin/typo3"
+  fi
+  env_set QA_INSTALL_TYPE classic
+elif [ "$DDEV" = "1" ]; then
   env_set QA_TYPO3_CLI "ddev exec vendor/bin/typo3"
 elif [ -x "$PROJECT/vendor/bin/typo3" ]; then
   env_set QA_TYPO3_CLI "vendor/bin/typo3"
-elif [ -z "$(env_get QA_TYPO3_CLI)" ]; then
+elif [ -z "$SAVED_CLI" ]; then
   env_set QA_TYPO3_CLI ""
 fi
 
@@ -205,28 +264,11 @@ if [ ! -f "$AGENT_HOME/node_modules/tsx/dist/cli.mjs" ]; then
   }
 fi
 
-# ---------------------------------------------------------------------------
-# 3. Companion extension
-# ---------------------------------------------------------------------------
-extension_installed() {
-  [ -f "$PROJECT/vendor/nitsan/typo3-qa-agent/composer.json" ] && return 0
-  [ -f "$PROJECT/packages/qa_agent/composer.json" ] && return 0
-  local cli
-  cli="$(env_get QA_TYPO3_CLI)"
-  [ -n "$cli" ] || return 1
-  (cd "$PROJECT" && $cli list 2>/dev/null | grep -q "qa:discover") && return 0
-  return 1
-}
-
-if [ -n "$(env_get QA_TYPO3_CLI)" ] && ! extension_installed; then
-  if [ "$YES" != "1" ] && [ "${QA_CONFIRM_INSTALL:-0}" != "1" ]; then
-    log "CONFIRM_EXTENSION_INSTALL: the companion extension is not installed in $PROJECT."
-    log "It copies ns_qa_agent to packages/qa_agent and installs it with composer."
-    log "Ask the user once. After they agree, rerun the same command with --yes."
-    exit 3
-  fi
-  log "Installing the companion extension into $PROJECT ..."
-  run_agent install-extension "$PROJECT" >&2 || die "Installing the companion extension failed."
+if [ "$SUB" = "setup" ]; then
+  cd "$PROJECT"
+  shift
+  run_agent setup --project "$PROJECT" "$@"
+  exit $?
 fi
 
 # ---------------------------------------------------------------------------
