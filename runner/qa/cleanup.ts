@@ -98,13 +98,21 @@ async function cleanupViaUiManifest(
         if (await delBtn.count()) {
           await delBtn.click();
           await page.waitForTimeout(400);
+          // The modal header close button is labelled "Close Delete this record?", so match the footer button exactly.
           const confirmBtn = page
-            .locator('typo3-backend-modal button[name="delete"], typo3-backend-modal button:has-text("Delete"), .modal.show button:has-text("Delete")')
+            .locator('typo3-backend-modal .modal-footer button, .modal.show .modal-footer button')
+            .filter({ hasText: /^\s*Delete\s*$/ })
             .first();
           if (await confirmBtn.count()) {
-            await confirmBtn.click();
-            await page.waitForTimeout(600);
-            deletedByTable[item.table] = (deletedByTable[item.table] ?? 0) + 1;
+            await confirmBtn.click({ timeout: 5000 });
+            await page.waitForTimeout(900);
+            await listFrame.waitForLoadState("networkidle").catch(() => {});
+            const stillThere = await listFrame
+              .locator(`tr[data-table="${item.table}"][data-uid="${item.uid}"]`)
+              .count();
+            if (stillThere === 0) {
+              deletedByTable[item.table] = (deletedByTable[item.table] ?? 0) + 1;
+            }
           }
         }
       }

@@ -145,7 +145,7 @@ export function generateTestPlanWithRules(
 ): TestPlan {
   const lower = instruction.toLowerCase();
   const wholeTesting = Boolean(options.wholeTesting) || isWholeTestingInstruction(instruction);
-  const maxCases = options.maxCases ?? (wholeTesting ? 40 : 10);
+  const maxCases = options.maxCases ?? (wholeTesting || /\ball\b/.test(instruction.toLowerCase()) ? 40 : 10);
   const cases: TestCase[] = [];
   let idx = 1;
   const nextId = () => `tc-${String(idx++).padStart(3, "0")}`;
@@ -195,7 +195,7 @@ export function generateTestPlanWithRules(
   if (!recordsOnly && (!asksPluginsExplicitly || asksCEsExplicitly || !lower.includes("plugin"))) {
     if (wantsCustomOnly) {
       selectedCEs = discovery.contentElements.filter((c) => c.isCustom);
-    } else if (wholeTesting) {
+    } else if (wholeTesting || /\ball\b/.test(lower)) {
       const corePreferred = ["header", "text", "bullets", "html", "table", "textmedia"];
       for (const ct of corePreferred) {
         const found = discovery.contentElements.find((c) => c.ctype === ct);
@@ -260,6 +260,10 @@ export function generateTestPlanWithRules(
       if (wholeTesting) return (p.identifier !== "form_formframework" || lower.includes("form")) && p.identifier !== "news_newsdetail" && p.identifier !== "news_newsselectedlist";
       if (lower.includes("news")) return p.identifier.toLowerCase().includes("news");
       if (lower.includes("plugin")) return true;
+      // Default instructions such as "test all content elements" cover CEs and plugins (never record tables).
+      if (lower.includes("content element") || /\ball\b/.test(lower)) {
+        return (p.identifier !== "form_formframework" || lower.includes("form")) && p.identifier !== "news_newsdetail" && p.identifier !== "news_newsselectedlist";
+      }
       return lower.includes(p.identifier.toLowerCase());
     });
     const pluginsToTest = wholeTesting
