@@ -1,4 +1,5 @@
-import { Frame, Page } from "playwright";
+import { Frame, Locator, Page } from "playwright";
+import { assertNoSiteError } from "../qa/errors.js";
 
 export interface Typo3Selectors {
   loginUser: string;
@@ -123,14 +124,34 @@ export class BaseTypo3Adapter implements Typo3Adapter {
         ? `${curUrl}&id=${pageUid}`
         : `${curUrl}?id=${pageUid}`;
 
-    await frame.goto(targetUrl, { waitUntil: "networkidle", timeout: 20000 });
+    const response = await frame.goto(targetUrl, { waitUntil: "networkidle", timeout: 20000 });
     await page.waitForTimeout(500);
+    await assertNoSiteError(frame, response);
+    return frame;
+  }
+
+  // Open the requested page directly. Clicking the module first would load the
+  // previously visited page, which may be outside the selected site.
+  private async openModuleDirectly(page: Page, nav: Locator, pageUid: number): Promise<Frame | null> {
+    if (!(await nav.count())) return null;
+    const href = await nav.getAttribute("href");
+    if (!href || href.startsWith("#") || href.startsWith("javascript:")) return null;
+    const iframeHandle = await page.waitForSelector(this.selectors.contentIframe, { timeout: 15000 });
+    const frame = await iframeHandle.contentFrame();
+    if (!frame) throw new Error("Could not access TYPO3 backend content iframe.");
+    const url = new URL(href, page.url());
+    url.searchParams.set("id", String(pageUid));
+    const response = await frame.goto(url.href, { waitUntil: "networkidle", timeout: 20000 });
+    await page.waitForTimeout(500);
+    await assertNoSiteError(frame, response);
     return frame;
   }
 
   async openPageModule(page: Page, pageUid: number): Promise<Frame> {
     await this.dismissUnsavedModalIfPresent(page);
     const navBtn = page.locator(this.selectors.pageModuleNav).first();
+    const direct = await this.openModuleDirectly(page, navBtn, pageUid);
+    if (direct) return direct;
     if (await navBtn.count()) {
       await navBtn.click();
       await page.waitForTimeout(600);
@@ -146,6 +167,8 @@ export class BaseTypo3Adapter implements Typo3Adapter {
     const listNav = page
       .locator('[data-modulemenu-identifier="records"], [data-modulemenu-identifier="web_list"]')
       .first();
+    const direct = await this.openModuleDirectly(page, listNav, pageUid);
+    if (direct) return direct;
     if (await listNav.count()) {
       await listNav.click();
       await page.waitForTimeout(600);
@@ -167,6 +190,7 @@ export class BaseTypo3Adapter implements Typo3Adapter {
     }
     await createBtn.click();
     await listFrame.waitForLoadState("networkidle").catch(() => {});
+    await assertNoSiteError(listFrame, null);
     await page.waitForTimeout(500);
 
     // Find the signed edit[table][pid]=new link on the New Record page.
@@ -210,6 +234,7 @@ export class BaseTypo3Adapter implements Typo3Adapter {
     if (!formFrame) {
       throw new Error(`Could not access FormEngine iframe for table "${table}".`);
     }
+    await assertNoSiteError(formFrame, null);
     return formFrame;
   }
 
@@ -229,6 +254,7 @@ export class BaseTypo3Adapter implements Typo3Adapter {
       return { opened: true, phpErrors: await this.detectErrorsOnPage(page) };
     }
     await frame.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
+    await assertNoSiteError(frame, null);
     const phpErrors = await this.detectErrorsOnPage(frame);
     return { opened: true, phpErrors };
   }
@@ -293,6 +319,7 @@ export class BaseTypo3Adapter implements Typo3Adapter {
       throw new Error("Could not access FormEngine iframe after selecting wizard item.");
     }
     await formFrame.waitForLoadState("networkidle").catch(() => {});
+    await assertNoSiteError(formFrame, null);
     return formFrame;
   }
 
@@ -430,6 +457,7 @@ export class BaseTypo3Adapter implements Typo3Adapter {
     await formFrame.waitForLoadState("networkidle").catch(() => {});
     await formFrame.waitForTimeout(800);
 
+    await assertNoSiteError(formFrame, null);
     const phpErrors = await this.detectErrorsOnPage(formFrame);
     const flashErrors: string[] = [];
     const errLoc = formFrame.locator(this.selectors.flashMessageError);

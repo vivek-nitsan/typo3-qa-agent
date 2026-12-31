@@ -69,7 +69,7 @@ Use `steps` for anything the built-in types cannot express. Steps run in order i
 | `expectNoErrors` | none | Fail on TYPO3/PHP errors or HTTP errors. |
 | `expectStatus` | `status` | Check the HTTP status of the last `gotoUrl`. |
 | `screenshot` | `name` | Save a screenshot. |
-| `createRecord` | `table`, `values`, optional `pid` | Create a record with the TYPO3 CLI and track it for cleanup. `table: "pages"` creates a page. |
+| `createRecord` | `table`, `values`, optional `pid` | Create a record with the TYPO3 CLI and track it for cleanup. Without `pid`, uses the selected site root or `QA_PARENT_PID`. `table: "pages"` creates a page. |
 
 Notes:
 - The runner looks inside the backend content iframe automatically.

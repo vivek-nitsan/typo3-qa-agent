@@ -7,6 +7,9 @@ import { detectPhpOrTypo3ErrorsInHtml } from "../adapters/base.js";
 import { getAdapterForVersion } from "../adapters/index.js";
 import { assertWriteAllowed, QaConfig, redactSecrets, typo3CliCwd } from "../config.js";
 import { runStepsCase } from "./steps.js";
+import { runDiscover } from "./discover.js";
+import { frontendBaseForSite, joinUrl, selectTargetSite, Site, TargetSite } from "./site.js";
+import { formatSiteError, parseSiteError, SiteError, watchSiteErrors } from "./errors.js";
 import {
   A11yResult,
   Discovery,
@@ -41,10 +44,10 @@ function createFixtureViaCli(
   action: "create-page" | "create-folder" | "create-ce",
   runId: string,
   extraArgs = "",
-): { uid: number; slug?: string } {
+): { uid: number; slug?: string; site?: Site | null } {
   const cmd = `${cli} qa:fixture --action=${action} --run-id=${runId} ${extraArgs}`;
   const raw = execSync(cmd, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], cwd: typo3CliCwd() });
-  return JSON.parse(raw.slice(raw.indexOf("{"))) as { uid: number; slug?: string };
+  return JSON.parse(raw.slice(raw.indexOf("{"))) as { uid: number; slug?: string; site?: Site | null };
 }
 
 function verifyDbRow(cli: string, table: string, uid: number, runId: string): Record<string, unknown> | null {
@@ -60,7 +63,7 @@ function verifyDbRow(cli: string, table: string, uid: number, runId: string): Re
 
 export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
   const { config, plan, runId } = options;
-  const discovery = options.discovery;
+  let discovery = options.discovery;
   const majorVersion = discovery?.majorVersion ?? plan.majorVersion ?? 13;
   const typo3Version = discovery?.typo3Version ?? plan.typo3Version ?? String(majorVersion);
   const phpVersion = discovery?.phpVersion ?? "unknown";
@@ -133,27 +136,51 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
   );
   const hasRecordTests = plan.testCases.some((tc) => tc.targetType === "record");
 
-  let qaPageUid = 1;
-  let qaPageSlug = "/";
-  let qaFolderUid = 1;
-
-  if (config.typo3Cli) {
-    if (hasCeOrPluginTests) {
-      const pageRes = createFixtureViaCli(config.typo3Cli, "create-page", runId, "--pid=1");
-      qaPageUid = pageRes.uid;
-      qaPageSlug = pageRes.slug || `/qa-agent-${runId}`;
-      manifest.qaPageUid = qaPageUid;
-      manifest.records.push({ table: "pages", uid: qaPageUid, pid: 1 });
+  let target: TargetSite | undefined;
+  const needsTarget = hasCeOrPluginTests || hasRecordTests || plan.testCases.some((tc) =>
+    tc.targetType === "steps" && (tc.steps ?? []).some((step) =>
+      (step.action === "createRecord" && step.pid === undefined) ||
+      (step.action === "gotoUrl" && step.area !== "backend") ||
+      step.action === "gotoModule"));
+  if (needsTarget || discovery) {
+    if (!discovery && needsTarget) {
+      // Agent-written plans run with only --plan; read the current sites automatically.
+      discovery = await runDiscover({ config });
     }
-    if (hasRecordTests) {
-      const folderRes = createFixtureViaCli(config.typo3Cli, "create-folder", runId, "--pid=1");
-      qaFolderUid = folderRes.uid;
-      manifest.qaFolderUid = qaFolderUid;
-      manifest.records.push({ table: "pages", uid: qaFolderUid, pid: 1 });
+    if (needsTarget) {
+      target = selectTargetSite(config, discovery);
+      console.log("[run] QA parent page: " + target.parentPid + (target.site ? " (site " + target.site.identifier + ")" : ""));
     }
   }
 
-  const qaPageUrl = `${config.baseUrl}${qaPageSlug.startsWith("/") ? qaPageSlug : "/" + qaPageSlug}`;
+  let qaPageUid = target?.parentPid ?? 0;
+  let qaPageSlug = "/";
+  let qaFolderUid = target?.parentPid ?? 0;
+  let frontendBase = target?.frontendBase ?? config.baseUrl;
+  const parentPid = target?.parentPid ?? 0;
+
+  if (config.typo3Cli) {
+    if (hasCeOrPluginTests) {
+      const pageRes = createFixtureViaCli(config.typo3Cli, "create-page", runId, "--pid=" + parentPid);
+      qaPageUid = pageRes.uid;
+      qaPageSlug = pageRes.slug || "/qa-agent-" + runId;
+      manifest.qaPageUid = qaPageUid;
+      manifest.records.push({ table: "pages", uid: qaPageUid, pid: parentPid });
+      // An explicit parent page may belong to a different site than the first one.
+      if (pageRes.site) {
+        frontendBase = frontendBaseForSite(config, pageRes.site, discovery?.sites ?? []);
+        if (target) target = { ...target, site: pageRes.site, frontendBase };
+      }
+    }
+    if (hasRecordTests) {
+      const folderRes = createFixtureViaCli(config.typo3Cli, "create-folder", runId, "--pid=" + parentPid);
+      qaFolderUid = folderRes.uid;
+      manifest.qaFolderUid = qaFolderUid;
+      manifest.records.push({ table: "pages", uid: qaFolderUid, pid: parentPid });
+    }
+  }
+
+  const qaPageUrl = joinUrl(frontendBase, qaPageSlug);
   const adapter = getAdapterForVersion(majorVersion);
   const secrets = [config.bePassword, config.xaiApiKey].filter((s): s is string => Boolean(s));
 
@@ -187,6 +214,16 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
       const onConsole = (msg: { type: () => string; text: () => string }) => {
         if (msg.type() === "error") consoleErrors.push(redactSecrets(msg.text(), secrets));
       };
+      // Do not carry an error page from the previous test into this one.
+      if (parseSiteError(await fePage.content().catch(() => ""))) await fePage.goto("about:blank").catch(() => {});
+      for (const frame of bePage.frames()) {
+        if (frame !== bePage.mainFrame() && parseSiteError(await frame.content().catch(() => ""))) {
+          await frame.goto("about:blank").catch(() => {});
+        }
+      }
+      const watcher = watchSiteErrors([bePage, fePage]);
+      let siteError: { error: SiteError; area: string } | null = null;
+
       const onResponse = (res: { status: () => number; url: () => string }) => {
         if (res.status() >= 400 && !res.url().includes("favicon.ico")) {
           failedRequests.push(`HTTP ${res.status()} ${res.url()}`);
@@ -214,7 +251,10 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
             runId,
             shotsDir,
             manifestRecords: manifest.records,
+            parentPid: target?.parentPid,
+            frontendBase,
           }, tc.id);
+          if (outcome.siteError) siteError = outcome.siteError;
           status = outcome.passed ? "passed" : "failed";
           details = [...outcome.log, ...outcome.failures].join(" | ");
           tcScreenshots.push(...outcome.screenshots);
@@ -475,6 +515,7 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
           }
         }
       } catch (err) {
+        siteError = await watcher.check(true);
         await adapter.dismissUnsavedModalIfPresent(bePage).catch(() => {});
         // Leave any half-filled form so the next test case starts from a clean module view.
         try {
@@ -500,10 +541,50 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
           screenshot: shot,
         });
       } finally {
+        if (!siteError) {
+          if (status === "failed") siteError = await watcher.check(true);
+          else siteError = await watcher.check(false);
+        }
+        watcher.stop();
         bePage.off("console", onConsole);
         bePage.off("response", onResponse);
         fePage.off("console", onConsole);
         fePage.off("response", onResponse);
+      }
+
+      if (siteError) {
+        const found = siteError as { error: SiteError; area: string };
+        const message = redactSecrets(formatSiteError(found.error, found.area), secrets);
+        status = "failed";
+        let shot = tcScreenshots[tcScreenshots.length - 1];
+        if (!shot) {
+          shot = join(shotsDir, tc.id + "-site-error.png");
+          await (found.area === "Frontend" ? fePage : bePage).screenshot({ path: shot, fullPage: true }).catch(() => {});
+          tcScreenshots.push(shot);
+        }
+        const previous = tc.targetType === "steps" ? details.split(" | ").filter((d) => !d.includes(message)) : [];
+        details = message + (previous.length ? " | " + previous.join(" | ") : "");
+        phpErrors = [message, ...phpErrors.filter((e) => e !== message)];
+        const issue: QaIssue = {
+          severity: "critical",
+          title: found.error.classification
+            ? found.error.classification + (found.error.extension ? ": " + found.error.extension : "")
+            : found.area + " error on " + (tc.table || tc.ctype || tc.moduleIdentifier || tc.id),
+          testCaseId: tc.id,
+          expected: "The page opens without HTTP 500 or TYPO3 exceptions.",
+          actual: message,
+          reproSteps: ["Log into " + config.baseUrl + "/typo3", "Run test case " + tc.id + " (" + tc.name + ")"],
+          screenshot: shot,
+          ...(found.error.file ? { likelyCause: (found.error.extension ? "Extension " + found.error.extension + ": " : "") + found.error.file + ":" + (found.error.line ?? "") } : {}),
+        };
+        if (/NullSite|No site configuration found/i.test(found.error.message)) {
+          issue.suggestedFix = "The page is not inside a TYPO3 site. Set QA_SITE to the site identifier or QA_PARENT_PID to a page inside that site.";
+        }
+        // Keep other assertion errors, but remove duplicates and generic automation-timeout issues.
+        for (let i = tcIssues.length - 1; i >= 0; i--) {
+          if (tcIssues[i].title.startsWith("Execution error on ") || tcIssues[i].actual.includes(message)) tcIssues.splice(i, 1);
+        }
+        tcIssues.unshift(issue);
       }
 
       if (tcIssues.length > 0) allIssues.push(...tcIssues);

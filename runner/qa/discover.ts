@@ -5,6 +5,7 @@ import { chromium, Frame, Page } from "playwright";
 import { getAdapterForVersion } from "../adapters/index.js";
 import { QaConfig, typo3CliCwd } from "../config.js";
 import { Discovery } from "../types.js";
+import { readSitesFromBackend, selectTargetSite } from "./site.js";
 import { logDiscoveryWarnings, parseDiscoveryLenient } from "./discovery-parse.js";
 
 export interface DiscoverOptions {
@@ -118,9 +119,9 @@ async function detectVersionFromBackend(page: Page): Promise<{ version: string; 
 }
 
 /** Page ids that may hold content: the page tree plus the currently opened page. */
-async function candidatePageIds(page: Page, frame: Frame): Promise<number[]> {
+async function candidatePageIds(page: Page, frame: Frame | null): Promise<number[]> {
   const ids = new Set<number>();
-  const current = frame.url().match(/[?&]id=(\d+)/);
+  const current = frame?.url().match(/[?&]id=(\d+)/);
   if (current) ids.add(Number(current[1]));
   const treeIds = await page
     .evaluate(() => {
@@ -137,7 +138,6 @@ async function candidatePageIds(page: Page, frame: Frame): Promise<number[]> {
     })
     .catch(() => [] as number[]);
   for (const id of treeIds) ids.add(id);
-  ids.add(1);
   return Array.from(ids).slice(0, 12);
 }
 
@@ -176,15 +176,30 @@ export async function discoverViaUiFallback(config: QaConfig): Promise<Discovery
     );
     if (modules.length === 0) undetected.push("modules");
 
+    const sites = await readSitesFromBackend(page);
+    if (sites.length === 0) undetected.push("sites");
+    let targetPid = 0;
+    try {
+      targetPid = selectTargetSite(config, { sites, source: "ui-fallback" }).parentPid;
+    } catch (err) {
+      if (config.site || config.parentPid) throw err;
+      console.warn("[discover] UI fallback: " + (err instanceof Error ? err.message : String(err)));
+    }
+
     // 1. Content Elements & Plugins from New Content Element Wizard
     const contentElements: Array<Record<string, unknown>> = [];
     const plugins: Array<Record<string, unknown>> = [];
     let wizardFound = false;
     try {
-      let frame = await adapter.openPageModule(page, 1);
-      const pageIds = await candidatePageIds(page, frame);
+      let frame: Frame | null = targetPid ? await adapter.openPageModule(page, targetPid).catch((err) => {
+        console.warn("[discover] " + (err instanceof Error ? err.message.split("\n")[0] : String(err)));
+        return null;
+      }) : null;
+      const discoveredIds = await candidatePageIds(page, frame);
+      const pageIds = Array.from(new Set([...(targetPid ? [targetPid] : []), ...discoveredIds])).filter((id) => id > 0).slice(0, 12);
       for (const pid of pageIds) {
-        frame = await adapter.openPageModule(page, pid).catch(() => frame);
+        frame = await adapter.openPageModule(page, pid).catch(() => null);
+        if (!frame) continue;
         const newBtn = frame.locator(adapter.selectors.newContentButton).first();
         try {
           await newBtn.waitFor({ state: "attached", timeout: 4000 });
@@ -273,7 +288,8 @@ export async function discoverViaUiFallback(config: QaConfig): Promise<Discovery
     const recordTables: Array<Record<string, unknown>> = [];
     let recordsChecked = false;
     try {
-      const listFrame = await adapter.openListModule(page, 1);
+      if (!targetPid) throw new Error("No site root page detected.");
+      const listFrame = await adapter.openListModule(page, targetPid);
       const createBtn = listFrame
         .locator('a[href*="/record/new"], a[title*="Create new record"], button[title*="Create new record"]')
         .first();
@@ -342,7 +358,7 @@ export async function discoverViaUiFallback(config: QaConfig): Promise<Discovery
       phpVersion: "unknown",
       applicationContext: "Development",
       isProduction: false,
-      sites: [{ identifier: "default", base: config.baseUrl, rootPageId: 1, languages: [] }],
+      sites,
       contentElements,
       plugins,
       recordTables,

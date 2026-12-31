@@ -248,7 +248,7 @@ export function parseDiscoveryLenient(input: unknown): LenientParseResult {
   const sites = list(n, r.sites, "sites", (s, p) => ({
     identifier: n.str(s.identifier, p + ".identifier", "default") || "default",
     base: n.str(s.base, p + ".base"),
-    rootPageId: n.num(s.rootPageId, p + ".rootPageId", 1),
+    rootPageId: n.num(s.rootPageId, p + ".rootPageId", 0),
     languages: list(n, s.languages, p + ".languages", (l, lp) => ({
       languageId: n.num(l.languageId, lp + ".languageId", 0),
       title: n.str(l.title, lp + ".title"),

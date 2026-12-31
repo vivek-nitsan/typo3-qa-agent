@@ -428,7 +428,7 @@ export function generateTestPlanWithRules(
     aiProvider: "Rule-based",
     typo3Version: discovery.typo3Version,
     majorVersion: discovery.majorVersion,
-    rootPageId: discovery.sites[0]?.rootPageId ?? 1,
+    rootPageId: discovery.sites[0]?.rootPageId ?? 0,
     testCases: cases,
   };
 }

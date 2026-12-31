@@ -22,7 +22,7 @@ final class FixtureCommand extends Command
             ->setDescription('Create tagged QA pages, sysfolders, CEs, or TCA records via DataHandler, or verify saved DB values')
             ->addOption('action', 'a', InputOption::VALUE_REQUIRED, 'Action: create-page | create-folder | create-ce | create-record | verify')
             ->addOption('run-id', 'r', InputOption::VALUE_OPTIONAL, 'QA run ID tag')
-            ->addOption('pid', 'p', InputOption::VALUE_OPTIONAL, 'Parent page/folder UID', '1')
+            ->addOption('pid', 'p', InputOption::VALUE_OPTIONAL, 'Parent page/folder UID (default: root page of the first site)')
             ->addOption('ctype', 'c', InputOption::VALUE_OPTIONAL, 'Content element CType', 'text')
             ->addOption('title', 't', InputOption::VALUE_OPTIONAL, 'Page/folder title or CE header')
             ->addOption('fields', 'f', InputOption::VALUE_OPTIONAL, 'JSON object of additional field values', '{}')
@@ -57,7 +57,17 @@ final class FixtureCommand extends Command
 
         Bootstrap::initializeBackendAuthentication();
         $tag = '[QA-AGENT ' . $runId . ']';
-        $pid = (int)$input->getOption('pid');
+        $siteFinder = GeneralUtility::makeInstance(\TYPO3\CMS\Core\Site\SiteFinder::class);
+        if ($input->getOption('pid') === null) {
+            $firstSite = reset($siteFinder->getAllSites());
+            if (!$firstSite) {
+                $output->writeln((string)json_encode(['ok' => false, 'error' => 'No TYPO3 site found. Pass --pid for a page inside a site.']));
+                return Command::FAILURE;
+            }
+            $pid = $firstSite->getRootPageId();
+        } else {
+            $pid = (int)$input->getOption('pid');
+        }
         $extraFields = json_decode((string)$input->getOption('fields'), true);
         if (!is_array($extraFields)) {
             $extraFields = [];
@@ -92,14 +102,33 @@ final class FixtureCommand extends Command
             }
 
             $uid = (int)($dataHandler->substNEWwithIDs[$newKey] ?? 0);
+            $siteInfo = null;
+            try {
+                $site = $siteFinder->getSiteByPageId($pid);
+                $siteInfo = [
+                    'identifier' => $site->getIdentifier(),
+                    'base' => (string)$site->getBase(),
+                    'rootPageId' => $site->getRootPageId(),
+                    'languages' => [],
+                ];
+            } catch (\Throwable $e) {
+                // The parent may intentionally be outside a configured site.
+            }
+            $actualSlug = $record['slug'] ?? null;
+            if (!$isFolder && $uid > 0) {
+                $stored = GeneralUtility::makeInstance(ConnectionPool::class)->getConnectionForTable('pages')
+                    ->select(['slug'], 'pages', ['uid' => $uid])->fetchAssociative();
+                if ($stored && isset($stored['slug'])) $actualSlug = $stored['slug'];
+            }
             $output->writeln((string)json_encode([
                 'ok' => true,
                 'action' => $action,
+                'site' => $siteInfo,
                 'uid' => $uid,
                 'pid' => $pid,
                 'doktype' => $record['doktype'],
                 'title' => $title,
-                'slug' => $record['slug'] ?? null,
+                'slug' => $actualSlug,
             ], JSON_PRETTY_PRINT));
             return Command::SUCCESS;
         }

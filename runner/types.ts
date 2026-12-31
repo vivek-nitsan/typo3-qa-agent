@@ -172,7 +172,7 @@ export const TestPlanSchema = z.object({
   aiModel: z.string().optional(),
   typo3Version: z.string().default("unknown"),
   majorVersion: z.number().default(14),
-  rootPageId: z.number().default(1),
+  rootPageId: z.number().default(0),
   testCases: z.array(TestCaseSchema).min(1),
 });
 

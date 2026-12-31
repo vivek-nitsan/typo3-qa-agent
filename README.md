@@ -66,6 +66,8 @@ All test data is tagged and removed at the end.
 | `Your login attempt did not succeed` | Run `npx qa-agent doctor --create-user`. Without the CLI, create the user in **System > Backend Users** and put the login in `.env`. |
 | TYPO3 says a `qa:` command is not defined | Run `ddev exec vendor/bin/typo3 cache:flush`. If it is still missing, run `npx qa-agent install-extension <projectDir>` again. |
 | Composer cannot find `nitsan/typo3-qa-agent` in DDEV | The extension must be inside the project. Use `npx qa-agent install-extension <projectDir>`, not a path outside the project. |
+| QA page is in the wrong site, or the Page module shows `NullSite` | By default, QA data goes under the root page of the first discovered site. Set `QA_SITE=camino` (site identifier or site base URL), or `QA_PARENT_PID=33` to choose a specific parent page. Without the CLI, the UI fallback uses the site matching `QA_BASE_URL`. `QA_PARENT_PID` takes priority if both are set. After updating the companion extension, reinstall it into your project and flush the TYPO3 cache. |
+| `site error (likely not a QA-agent problem)` | An extension caused the error shown in the report. The issue names the extension and the file and line. |
 | Discovery reports `unknown` | The backend UI could not read that part. Install the companion extension for full discovery. |
 
 ## Advanced

@@ -83,7 +83,8 @@ async function cleanupViaUiManifest(
     // Group by pid so we open List/Records module once per pid
     const byPid = new Map<number, Array<{ table: string; uid: number }>>();
     for (const r of ordered) {
-      const pid = r.pid ?? 1;
+      const pid = r.pid;
+      if (pid === undefined || pid === null) throw new Error("Cleanup manifest entry for " + r.table + " " + r.uid + " has no parent page (pid).");
       const list = byPid.get(pid) ?? [];
       list.push({ table: r.table, uid: r.uid });
       byPid.set(pid, list);

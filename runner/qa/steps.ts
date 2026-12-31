@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
-import { BrowserContext, Frame, Locator, Page } from "playwright";
+import { BrowserContext, Frame, Locator, Page, Response } from "playwright";
+import { formatSiteError, parseSiteError, SiteError } from "./errors.js";
 import { z } from "zod";
 import { detectPhpOrTypo3ErrorsInHtml, Typo3Adapter } from "../adapters/base.js";
 import { QaConfig, typo3CliCwd } from "../config.js";
@@ -66,6 +67,8 @@ export interface StepsContext {
   runId: string;
   shotsDir: string;
   manifestRecords: { table: string; uid: number; pid: number }[];
+  parentPid?: number;
+  frontendBase?: string;
 }
 
 export interface StepsOutcome {
@@ -76,6 +79,7 @@ export interface StepsOutcome {
   consoleErrors: string[];
   failedRequests: string[];
   phpErrors: string[];
+  siteError?: { error: SiteError; area: string };
 }
 
 type Scope = Page | Frame;
@@ -90,6 +94,7 @@ export async function runStepsCase(inputSteps: Step[], ctx: StepsContext, caseId
   let area: "frontend" | "backend" = "backend";
   let loggedInAs: "admin" | "editor" | null = null;
   let lastStatus: number | null = null;
+  const serverErrors: Response[] = [];
 
   const attach = (p: Page) => {
     p.on("console", (m) => {
@@ -97,9 +102,42 @@ export async function runStepsCase(inputSteps: Step[], ctx: StepsContext, caseId
     });
     p.on("response", (r) => {
       if (r.status() >= 400 && !r.url().includes("favicon")) out.failedRequests.push("HTTP " + r.status() + " " + r.url());
+      if (r.status() >= 500 && ["document", "xhr", "fetch"].includes(r.request().resourceType())) serverErrors.push(r);
     });
   };
   attach(page);
+
+
+  const findSiteError = async (includeFlash = false): Promise<{ error: SiteError; area: string } | null> => {
+    const areaOf = (url: string) => new URL(url, ctx.config.baseUrl).pathname.includes("/typo3") ? "Backend" : area === "frontend" ? "Frontend" : "Backend";
+    for (const f of page.frames()) {
+      const html = await f.content().catch(() => "");
+      const r = serverErrors.find((item) => item.url() === f.url());
+      const error = html ? parseSiteError(html, f.url(), r?.status()) : null;
+      if (error) return { error, area: areaOf(f.url()) };
+    }
+    for (const r of serverErrors) {
+      const body = await r.text().catch(() => "");
+      const error = parseSiteError(body, r.url(), r.status());
+      if (error && (r.request().resourceType() === "document" || error.file || /Whoops|Oops, an error occurred|Uncaught TYPO3 Exception/i.test(body))) {
+        return { error, area: areaOf(r.url()) };
+      }
+    }
+    if (includeFlash) {
+      for (const f of page.frames()) {
+        const flashes = await f.locator(".alert-danger, .callout-danger").allInnerTexts().catch(() => [] as string[]);
+        const message = flashes.map((x) => x.trim().replace(/\s+/g, " ")).filter(Boolean)[0];
+        if (message) {
+          const error = parseSiteError(message, f.url(), 500);
+          if (error) {
+            delete error.status;
+            return { error, area: areaOf(f.url()) };
+          }
+        }
+      }
+    }
+    return null;
+  };
 
   const contentFrame = async (): Promise<Frame | null> => {
     if (area !== "backend") return null;
@@ -190,7 +228,14 @@ export async function runStepsCase(inputSteps: Step[], ctx: StepsContext, caseId
             const parents = page.locator("[data-modulemenu-identifier][aria-expanded=false]");
             for (let p = 0; p < (await parents.count()); p++) await parents.nth(p).click().catch(() => {});
           }
-          await item.click({ timeout: 8000 });
+          const moduleId = await item.getAttribute("data-modulemenu-identifier");
+          if (ctx.parentPid && moduleId === "web_layout") {
+            await ctx.adapter.openPageModule(page, ctx.parentPid);
+          } else if (ctx.parentPid && (moduleId === "records" || moduleId === "web_list")) {
+            await ctx.adapter.openListModule(page, ctx.parentPid);
+          } else {
+            await item.click({ timeout: 8000 });
+          }
           await page.waitForLoadState("networkidle").catch(() => {});
           await page.waitForTimeout(600);
           out.log.push('Opened module "' + step.name + '"');
@@ -199,7 +244,19 @@ export async function runStepsCase(inputSteps: Step[], ctx: StepsContext, caseId
         case "gotoUrl": {
           area = step.area;
           if (step.area === "backend" && !loggedInAs) await login("admin");
-          const url = /^https?:\/\//.test(step.path) ? step.path : ctx.config.baseUrl + (step.path.startsWith("/") ? step.path : "/" + step.path);
+          let url: string;
+          if (step.path.startsWith("http://") || step.path.startsWith("https://")) {
+            url = step.path;
+          } else {
+            const path = step.path.startsWith("/") ? step.path : "/" + step.path;
+            const base = step.area === "frontend" && ctx.frontendBase ? ctx.frontendBase : ctx.config.baseUrl;
+            const prefix = new URL(base).pathname.replace(/\/+$/, "");
+            if (step.area === "frontend" && prefix && (path === prefix || path.startsWith(prefix + "/") || path.startsWith(prefix + "?"))) {
+              url = new URL(base).origin + path;
+            } else {
+              url = base + path;
+            }
+          }
           const resp = await page.goto(url, { waitUntil: "networkidle", timeout: 30000 });
           lastStatus = resp?.status() ?? null;
           out.log.push("Opened " + url + " (HTTP " + lastStatus + ")");
@@ -325,22 +382,32 @@ export async function runStepsCase(inputSteps: Step[], ctx: StepsContext, caseId
         }
         case "createRecord": {
           if (!ctx.config.typo3Cli) throw new Error("createRecord needs the TYPO3 CLI (QA_TYPO3_CLI). Without it, create the record with UI steps (gotoModule, click, fill, save).");
+          const recordPid = step.pid ?? ctx.parentPid;
+          if (recordPid === undefined) throw new Error("No parent page for createRecord. Set pid, QA_PARENT_PID or QA_SITE.");
           const action = step.table === "pages" ? "create-page" : "create-record";
           const values = { ...step.values } as Record<string, unknown>;
           const title = typeof values.title === "string" ? values.title : undefined;
           if (step.table === "pages") delete values.title;
-          const args = ["qa:fixture", "--action=" + action, "--run-id=" + ctx.runId, "--table=" + step.table, "--pid=" + (step.pid ?? 1), "--fields=" + JSON.stringify(values)];
+          const args = ["qa:fixture", "--action=" + action, "--run-id=" + ctx.runId, "--table=" + step.table, "--pid=" + (recordPid), "--fields=" + JSON.stringify(values)];
           if (title) args.push("--title=" + title);
           const raw = execFileSync("/bin/sh", ["-c", ctx.config.typo3Cli + ' "$@"', "qa", ...args], { encoding: "utf8", cwd: typo3CliCwd(), stdio: ["ignore", "pipe", "pipe"] });
           const parsed = JSON.parse(raw.slice(raw.indexOf("{"))) as { ok?: boolean; uid?: number; error?: string; errors?: string[] };
           if (parsed.ok === false || !parsed.uid) throw new Error("Could not create " + step.table + " record: " + (parsed.error ?? (parsed.errors ?? []).join("; ")));
-          ctx.manifestRecords.push({ table: step.table, uid: parsed.uid, pid: step.pid ?? 1 });
+          ctx.manifestRecords.push({ table: step.table, uid: parsed.uid, pid: recordPid });
           out.log.push("Created " + step.table + " record UID " + parsed.uid + " (tracked for cleanup)");
           break;
         }
       }
     } catch (err) {
       fail(i, step, err instanceof Error ? err.message.split("\n")[0] : String(err));
+    }
+    const detected = await findSiteError(!out.passed);
+    if (detected) {
+      out.siteError = detected;
+      const message = formatSiteError(detected.error, detected.area);
+      out.phpErrors.push(message);
+      out.passed = false;
+      out.failures = ["Step " + (i + 1) + " (" + step.action + "): " + message];
     }
     if (!out.passed && steps[i].action !== "screenshot") {
       const shot = join(ctx.shotsDir, caseId + "-step" + (i + 1) + "-fail.png");

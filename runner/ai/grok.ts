@@ -75,7 +75,7 @@ export async function generateTestPlanWithGrok(
   const compactDiscovery = {
     typo3Version: discovery.typo3Version,
     majorVersion: discovery.majorVersion,
-    rootPageId: discovery.sites[0]?.rootPageId ?? 1,
+    rootPageId: discovery.sites[0]?.rootPageId ?? 0,
     contentElements: discovery.contentElements.map((c) => ({
       ctype: c.ctype,
       label: c.label,
@@ -152,7 +152,7 @@ Keep test cases focused, practical (3 to 12 cases), using only CTypes/plugins pr
     aiModel: model,
     typo3Version: discovery.typo3Version,
     majorVersion: discovery.majorVersion,
-    rootPageId: discovery.sites[0]?.rootPageId ?? 1,
+    rootPageId: discovery.sites[0]?.rootPageId ?? 0,
   });
 }
 

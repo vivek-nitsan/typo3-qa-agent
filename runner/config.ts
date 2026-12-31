@@ -23,6 +23,10 @@ export interface QaConfig {
   dryRun: boolean;
   /** TYPO3 project directory; TYPO3 CLI commands run with this working directory (needed for "ddev exec"). */
   projectDir: string;
+  /** Parent page for QA pages, folders and records. */
+  parentPid?: string;
+  /** Site identifier or site base URL. */
+  site?: string;
 }
 
 const DEFAULT_ALLOWED_HOSTS = ["localhost", "127.0.0.1", "::1", "*.ddev.site", "*.local"];
@@ -64,6 +68,8 @@ export function loadConfig(overrides: Partial<QaConfig> = {}): QaConfig {
     outputDir: resolve(overrides.outputDir ?? process.env.QA_OUTPUT_DIR ?? "qa-reports"),
     dryRun: overrides.dryRun ?? (process.env.QA_DRY_RUN ?? "false").toLowerCase() === "true",
     projectDir: overrides.projectDir ?? (process.env.QA_PROJECT_DIR ?? "").trim(),
+    parentPid: overrides.parentPid ?? (process.env.QA_PARENT_PID ?? "").trim(),
+    site: overrides.site ?? (process.env.QA_SITE ?? "").trim(),
   };
 }
 
