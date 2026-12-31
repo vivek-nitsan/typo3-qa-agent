@@ -1,3 +1,5 @@
+import { runPhpHelperOrThrow } from "../php-helper.js";
+import { newQaContext } from "../http-auth.js";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { BrowserContext, Frame, Locator, Page, Response } from "playwright";
@@ -89,7 +91,7 @@ export async function runStepsCase(inputSteps: Step[], ctx: StepsContext, caseId
   const steps = JSON.parse(JSON.stringify(inputSteps).split("{{runId}}").join(ctx.runId)) as Step[];
   const out: StepsOutcome = { passed: true, log: [], failures: [], screenshots: [], consoleErrors: [], failedRequests: [], phpErrors: [] };
   // Own browser context: logging in as a role clears cookies, and that must not log out the suite's admin pages.
-  const ownContext = await ctx.context.browser()!.newContext({ viewport: { width: 1440, height: 900 } });
+  const ownContext = await newQaContext(ctx.context.browser()!, { viewport: { width: 1440, height: 900 } });
   let page = await ownContext.newPage();
   let area: "frontend" | "backend" = "backend";
   let loggedInAs: "admin" | "editor" | null = null;
@@ -390,7 +392,7 @@ export async function runStepsCase(inputSteps: Step[], ctx: StepsContext, caseId
           if (step.table === "pages") delete values.title;
           const args = ["qa:fixture", "--action=" + action, "--run-id=" + ctx.runId, "--table=" + step.table, "--pid=" + (recordPid), "--fields=" + JSON.stringify(values)];
           if (title) args.push("--title=" + title);
-          const raw = execFileSync("/bin/sh", ["-c", ctx.config.typo3Cli + ' "$@"', "qa", ...args], { encoding: "utf8", cwd: typo3CliCwd(), stdio: ["ignore", "pipe", "pipe"] });
+          const raw = runPhpHelperOrThrow(ctx.config.typo3Cli, args);
           const parsed = JSON.parse(raw.slice(raw.indexOf("{"))) as { ok?: boolean; uid?: number; error?: string; errors?: string[] };
           if (parsed.ok === false || !parsed.uid) throw new Error("Could not create " + step.table + " record: " + (parsed.error ?? (parsed.errors ?? []).join("; ")));
           ctx.manifestRecords.push({ table: step.table, uid: parsed.uid, pid: recordPid });

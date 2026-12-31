@@ -11,10 +11,8 @@ Never print passwords.
 
 ## Install this skill
 
-The repository is private, so git needs access to `vivek-nitsan/typo3-qa-agent`.
-
 ```bash
-npx skills add https://github.com/vivek-nitsan/typo3-qa-agent --skill typo3-qa
+npx skills add vivek-nitsan/typo3-qa-agent --skill typo3-qa
 ```
 
 Or copy `skills/typo3-qa` into the project as `.cursor/skills/typo3-qa` or `.agents/skills/typo3-qa`.
@@ -48,11 +46,13 @@ Other requests:
 
 ## Ask the user only when needed
 
-- If `qa.sh` prints `CONFIRM_EXTENSION_INSTALL`, ask once whether the companion extension may be installed into this project. If they agree, rerun the same command with `--yes`.
+- If `qa.sh` prints `SETUP_REQUIRED` (exit 4), or the user asks for setup, staging vs live, or an upgrade test, run `scripts/qa.sh setup`. Values given in chat can be passed as flags (`scripts/qa.sh setup --non-interactive ...`); ask short follow-up questions for anything missing.
 - Ask before anything destructive, such as `--reset-password`, or before writing to a production site.
-- If the runner cannot be cloned, the repository is private. Ask the user to give git access, or set `QA_AGENT_HOME` to an existing clone.
+- If the runner cannot be cloned, check the network, or set `QA_AGENT_HOME` to an existing clone.
 
 ## Safety
 
-- Never write to production hosts or when `TYPO3_CONTEXT=Production`.
+- Local hosts are allowed by default. A remote staging URL is allowed only after it is added in setup with the "this is not production" confirmation, which adds it to `QA_ALLOWED_HOSTS`. Live is always read-only.
+- Never write when `TYPO3_CONTEXT=Production`.
+- Nothing is installed into the TYPO3 project. The QA user created by the agent is removed at the end of each run unless `--keep-user`.
 - Project settings and the QA login stay in `<project>/.qa-agent/.env`, which is gitignored.

@@ -180,7 +180,8 @@ test("existing user with unknown password is not overwritten", async () => {
 
 test("callUserCommand sends password only through stdin and redacts output", async () => {
   await fixture(async ({ dir }) => {
-    const script = join(dir, "fake-typo3");
+    const fakeFile = join(dir, "fake-typo3");
+    const script = fakeFile;
     const body = [
       "#!/usr/bin/env node",
       'const fs = require("fs");',
@@ -190,12 +191,21 @@ test("callUserCommand sends password only through stdin and redacts output", asy
       "process.exit(1);",
       "",
     ].join(String.fromCharCode(10));
-    writeFileSync(script, body);
-    chmodSync(script, 0o700);
+    writeFileSync(fakeFile, body);
+    chmodSync(fakeFile, 0o700);
     const password = generatePassword();
-    const res = callUserCommand(script, "qa_editor", "editor", password);
+    const oldPath = process.env.PATH;
+    process.env.PATH = "/tmp/fakepath:" + oldPath;
+    process.env.QA_FAKE_ARGS = join(dir, "args.json");
+    let res;
+    try {
+      res = callUserCommand(script, "qa_editor", "editor", password);
+    } finally {
+      process.env.PATH = oldPath;
+    }
     const recorded = JSON.parse(readFileSync(join(dir, "args.json"), "utf8"));
-    assert.deepEqual(recorded.args, ["qa:user", "--username=qa_editor", "--role=editor", "--password-stdin"]);
+    assert.deepEqual(recorded.args.filter((a: string) => a !== "php" && !a.startsWith(".qa-helper-")), ["user", "--username=qa_editor", "--role=editor", "--password-stdin"]);
+    assert.ok(!recorded.args.some((a: string) => a.includes(password)), "password must not be on the command line");
     assert.equal(recorded.received, password.length);
     assert.equal(res.ok, false);
     assert.ok(!(res.error ?? "").includes(password));

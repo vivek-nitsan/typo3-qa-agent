@@ -1,10 +1,15 @@
-import { existsSync, readFileSync } from "node:fs";
+import { newQaContext } from "../http-auth.js";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import { chromium } from "playwright";
 import { getAdapterForVersion } from "../adapters/index.js";
 import { assertWriteAllowed, QaConfig } from "../config.js";
 import { runTypo3Cli } from "./discover.js";
+import { runPhpHelper } from "../php-helper.js";
+import { createdUsersFile } from "./user.js";
+import { typo3CliCwd } from "../config.js";
 import { QaManifest } from "./run.js";
 
 export interface CleanupOptions {
@@ -69,7 +74,7 @@ async function cleanupViaUiManifest(
 
   const browser = await chromium.launch({ headless: config.headless });
   try {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const context = await newQaContext(browser, { viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
     const adapter = getAdapterForVersion(14);
     await adapter.login(page, config.baseUrl, config.beUser, config.bePassword);
@@ -225,4 +230,51 @@ export async function runCleanup(options: CleanupOptions): Promise<CleanupResult
       ? `Dry-run matched records across tables: ${JSON.stringify(parsed.foundByTable ?? {})}`
       : `Deleted ${deletedPages} page(s), ${deletedContentElements} CE(s), and ${deletedRecords} record(s) [${tableSummary || "none"}] tagged [QA-AGENT ${runId.trim()}].`,
   };
+}
+
+/** True when QA users should stay between runs (--keep-user or QA_KEEP_USER=1). Default: remove them. */
+export function keepQaUser(flag?: boolean): boolean {
+  if (flag) return true;
+  return /^(1|true|yes|on)$/i.test(process.env.QA_KEEP_USER ?? "");
+}
+
+/**
+ * Remove backend users and groups created by the QA agent (description starts with [QA-AGENT]),
+ * and leftover temporary helper files in the project. Hard delete.
+ */
+export function removeQaUsersAndFiles(config: QaConfig, dryRun = false): string {
+  const notes: string[] = [];
+  if (config.typo3Cli) {
+    try {
+      const res = runPhpHelper(config.typo3Cli, ["remove-users", ...(dryRun ? ["--dry-run"] : [])]);
+      const start = res.stdout.indexOf("{");
+      const parsed = start >= 0 ? (JSON.parse(res.stdout.slice(start)) as { ok?: boolean; users?: { username: string }[]; groups?: { title: string }[]; error?: string }) : undefined;
+      if (parsed?.ok) {
+        const users = (parsed.users ?? []).map((u) => u.username);
+        const groups = (parsed.groups ?? []).map((g) => g.title);
+        notes.push((dryRun ? "Would remove" : "Removed") + " QA user(s): " + (users.join(", ") || "none") + "; QA group(s): " + (groups.join(", ") || "none"));
+        if (!dryRun && users.length) {
+          const file = createdUsersFile();
+          if (existsSync(file)) rmSync(file, { force: true });
+        }
+      } else {
+        notes.push("QA user cleanup failed: " + (parsed?.error ?? res.stderr.trim().slice(0, 200)));
+      }
+    } catch (e) {
+      notes.push("QA user cleanup failed: " + (e as Error).message);
+    }
+  }
+  const projectDir = typo3CliCwd() ?? process.env.QA_PROJECT_DIR ?? process.cwd();
+  let files = 0;
+  for (const dir of [projectDir, join(projectDir, ".qa-agent"), join(projectDir, ".qa-agent", "tmp")]) {
+    if (!existsSync(dir)) continue;
+    for (const name of readdirSync(dir)) {
+      if (/^\.?qa-helper-[a-z0-9]+\.php$/.test(name) || /^qa-helper-[a-z0-9]+\.php$/.test(name)) {
+        if (!dryRun) rmSync(join(dir, name), { force: true });
+        files++;
+      }
+    }
+  }
+  if (files) notes.push((dryRun ? "Would remove" : "Removed") + " " + files + " temporary helper file(s)");
+  return notes.join(". ");
 }

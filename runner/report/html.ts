@@ -1,3 +1,7 @@
+import { coverageBannerHtml, type Coverage } from "../coverage.js";
+import { existsSync as covExists, readFileSync as covRead } from "node:fs";
+import { dirname as covDir, join as covJoin } from "node:path";
+import { runnerVersionLabel } from "../version.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { A11yResult, CodeCheckResult, CompareResult, QaRunResult, TestCaseResult } from "../types.js";
@@ -201,6 +205,7 @@ export function renderCodeHtmlReport(code: CodeCheckResult): string {
 <body><div class="wrap">
   <div class="header">
     <h1>TYPO3 Extension Code Quality Report</h1>
+    <div class="meta"><span class="chip runner-version">${esc(runnerVersionLabel())}</span></div>
     <div>Extension: <strong>${esc(code.extensionPath)}</strong></div>
     <div class="meta">
       <span class="chip">Run ID: ${esc(code.runId)}</span>
@@ -211,7 +216,7 @@ export function renderCodeHtmlReport(code: CodeCheckResult): string {
 </div></body></html>`;
 }
 
-export function renderQaHtmlReport(result: QaRunResult): string {
+export function renderQaHtmlReport(result: QaRunResult, coverage?: Coverage): string {
   const aiLabel = formatAiBadge(result.aiProvider, result.aiModel);
 
   const ceResults = result.results.filter((r) => r.targetType === "content_element");
@@ -241,8 +246,10 @@ export function renderQaHtmlReport(result: QaRunResult): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"/><title>TYPO3 QA Report — ${esc(result.runId)}</title><style>${BASE_CSS}</style></head>
 <body><div class="wrap">
+  ${coverageBannerHtml(coverage)}
   <div class="header">
     <h1>TYPO3 Backend QA/QC Report${result.wholeTesting ? " (Whole Testing)" : ""}</h1>
+    <div class="meta"><span class="chip runner-version">${esc(runnerVersionLabel())}</span></div>
     <div>Instruction: <strong>${esc(result.instruction)}</strong></div>
     <div class="meta">
       <span class="chip chip-ai">${esc(aiLabel)}</span>
@@ -366,6 +373,7 @@ export function renderCompareHtmlReport(result: CompareResult): string {
 <body><div class="wrap">
   <div class="header">
     <h1>TYPO3 Upgrade &amp; Version Comparison Report</h1>
+    <div class="meta"><span class="chip runner-version">${esc(runnerVersionLabel())}</span></div>
     <div>Comparing <strong>${esc(result.baseline.url)}</strong> (TYPO3 ${esc(result.baseline.typo3Version)}) → <strong>${esc(result.candidate.url)}</strong> (TYPO3 ${esc(result.candidate.typo3Version)})</div>
     <div class="meta">
       <span class="chip chip-ai">${esc(aiLabel)}</span>
@@ -407,8 +415,18 @@ export function writeHtmlReport(inputJsonPath: string, outputHtmlPath: string): 
       ? renderCompareHtmlReport(data)
       : data.mode === "code"
         ? renderCodeHtmlReport(data)
-        : renderQaHtmlReport(data);
+        : renderQaHtmlReport(data, loadCoverage(inputJsonPath));
   mkdirSync(dirname(outputHtmlPath), { recursive: true });
   writeFileSync(outputHtmlPath, html, "utf8");
   return outputHtmlPath;
+}
+
+function loadCoverage(resultsPath: string): Coverage | undefined {
+  const file = covJoin(covDir(resultsPath), "coverage.json");
+  if (!covExists(file)) return undefined;
+  try {
+    return JSON.parse(covRead(file, "utf8")) as Coverage;
+  } catch {
+    return undefined;
+  }
 }

@@ -1,3 +1,5 @@
+import { runPhpHelperOrThrow } from "../php-helper.js";
+import { newQaContext } from "../http-auth.js";
 import { execSync } from "node:child_process";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -16,6 +18,9 @@ export interface DiscoverOptions {
 }
 
 export function runTypo3Cli(cliPrefix: string, args: string[]): string {
+  if (args[0] && args[0].startsWith("qa:")) {
+    return runPhpHelperOrThrow(cliPrefix, args);
+  }
   const cmd = `${cliPrefix} ${args.join(" ")}`;
   return execSync(cmd, {
     encoding: "utf8",
@@ -154,7 +159,7 @@ export async function discoverViaUiFallback(config: QaConfig): Promise<Discovery
 
   const browser = await chromium.launch({ headless: config.headless });
   try {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, ignoreHTTPSErrors: true });
+    const context = await newQaContext(browser, { viewport: { width: 1440, height: 900 }, ignoreHTTPSErrors: true });
     const page = await context.newPage();
     const adapter = getAdapterForVersion(14);
     await adapter.login(page, config.baseUrl, config.beUser, config.bePassword);

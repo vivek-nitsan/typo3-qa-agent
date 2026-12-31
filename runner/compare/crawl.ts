@@ -1,4 +1,5 @@
 import { Page } from "playwright";
+import { basicAuthHeaders } from "../http-auth.js";
 
 export async function discoverSlugs(page: Page, baseUrl: string, maxPages = 15): Promise<string[]> {
   const origin = new URL(baseUrl).origin;
@@ -6,7 +7,7 @@ export async function discoverSlugs(page: Page, baseUrl: string, maxPages = 15):
 
   // 1. Try sitemap.xml first (read-only)
   try {
-    const resp = await page.request.get(`${baseUrl}/sitemap.xml`, { timeout: 5000 });
+    const resp = await page.request.get(`${baseUrl}/sitemap.xml`, { timeout: 5000, headers: basicAuthHeaders(`${baseUrl}/sitemap.xml`) });
     if (resp.ok()) {
       const xml = await resp.text();
       const locMatches = xml.matchAll(/<loc>([^<]+)<\/loc>/gi);

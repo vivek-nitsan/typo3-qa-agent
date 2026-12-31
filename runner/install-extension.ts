@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { detectInstallType, detectTypo3Cli } from "./project.js";
 import { fileURLToPath } from "node:url";
 
 export interface InstallExtensionOptions {
@@ -48,8 +49,13 @@ function run(cmd: string, args: string[], cwd: string, log: (m: string) => void)
 export function installExtension(options: InstallExtensionOptions): { target: string } {
   const log = options.log ?? ((m: string) => console.log(m));
   const projectDir = resolve(options.projectDir);
-  if (!existsSync(join(projectDir, "composer.json"))) {
-    throw new Error(projectDir + " does not look like a TYPO3 project (no composer.json).");
+  // Composer projects without typo3/cms-core in the root composer.json still count as Composer.
+  const installType = detectInstallType(projectDir) ?? (existsSync(join(projectDir, "composer.json")) ? "composer" : undefined);
+  if (!installType) {
+    throw new Error(projectDir + " does not look like a TYPO3 project (no composer.json with typo3/cms-core and no classic typo3conf/ install).");
+  }
+  if (installType === "classic") {
+    return installClassic(projectDir, options, log);
   }
   const source = findCompanionExtension();
   const target = join(projectDir, "packages", "qa_agent");
@@ -82,5 +88,44 @@ export function installExtension(options: InstallExtensionOptions): { target: st
   run(typo3[0], [...typo3.slice(1), "extension:setup", "--extension=qa_agent"], projectDir, log);
   run(typo3[0], [...typo3.slice(1), "cache:flush"], projectDir, log);
   log("Companion extension installed. Set QA_TYPO3_CLI=" + (useDdev ? '"ddev exec vendor/bin/typo3"' : "vendor/bin/typo3") + (useDdev ? " and QA_PROJECT_DIR=" + projectDir : "") + " in .env.");
+  return { target };
+}
+
+function runCapture(cmd: string, cwd: string): { status: number | null; out: string } {
+  const res = spawnSync(cmd, { cwd, shell: true, encoding: "utf8", timeout: 300000 });
+  return { status: res.status, out: (res.stdout ?? "") + (res.stderr ?? "") };
+}
+
+/**
+ * Classic (non-Composer) install: copy the extension to typo3conf/ext/qa_agent,
+ * activate it (extension:setup, falling back to extension:activate) and flush caches.
+ */
+function installClassic(projectDir: string, options: InstallExtensionOptions, log: (m: string) => void): { target: string } {
+  const source = findCompanionExtension();
+  const target = join(projectDir, "typo3conf", "ext", "qa_agent");
+  if (existsSync(target)) rmSync(target, { recursive: true, force: true });
+  copyDir(source, target);
+  log("Copied companion extension to " + target);
+  if (options.copyOnly) return { target };
+
+  const cli = (process.env.QA_TYPO3_CLI ?? "").trim() || detectTypo3Cli(projectDir, "classic");
+  if (!cli) throw new Error("Could not find the TYPO3 CLI (typo3/sysext/core/bin/typo3) in " + projectDir);
+  let res = runCapture(cli + " extension:setup --extension=qa_agent", projectDir);
+  log("$ " + cli + " extension:setup --extension=qa_agent");
+  if (res.status !== 0) {
+    log(res.out.trim().slice(-500));
+    log("$ " + cli + " extension:activate qa_agent");
+    res = runCapture(cli + " extension:activate qa_agent", projectDir);
+    if (res.status !== 0) {
+      throw new Error("Could not activate qa_agent: " + res.out.trim().slice(-500));
+    }
+  }
+  const flush = runCapture(cli + " cache:flush", projectDir);
+  if (flush.status !== 0) throw new Error("cache:flush failed: " + flush.out.trim().slice(-500));
+  const list = runCapture(cli + " list", projectDir);
+  if (!/qa:discover/.test(list.out)) {
+    throw new Error("qa_agent was copied but its commands are not available. Check typo3conf/ext/qa_agent and flush the cache.");
+  }
+  log("Companion extension installed (classic mode). TYPO3 CLI: " + cli);
   return { target };
 }
