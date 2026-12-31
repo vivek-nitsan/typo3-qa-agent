@@ -271,15 +271,33 @@ export function runCodeCheck(options: CodeCheckOptions): CodeCheckResult {
       .find((p) => existsSync(p));
     const args = phpunitCfg ? ["-c", phpunitCfg] : [unitTestsDir];
     const proc = spawnSync(phpunitBin, args, { cwd: extPath, encoding: "utf8", timeout: 120_000 });
-    const out = (proc.stdout + "\n" + proc.stderr).trim();
+    // Strip ANSI colours (PHPUnit 10+ colourises the summary) before parsing.
+    const out = (proc.stdout + "\n" + proc.stderr).replace(/\u001b\[[0-9;]*m/g, "").trim();
     const okMatch = out.match(/OK \((\d+) tests?, (\d+) assertions?\)/);
     const failMatch = out.match(/Tests:\s*(\d+),\s*Assertions:\s*(\d+)(?:,\s*Failures:\s*(\d+))?/);
     const tests = okMatch ? Number(okMatch[1]) : failMatch ? Number(failMatch[1]) : 0;
     const assertions = okMatch ? Number(okMatch[2]) : failMatch ? Number(failMatch[2]) : 0;
-    const failures = failMatch && failMatch[3] ? Number(failMatch[3]) : proc.status === 0 ? 0 : 1;
+    const errors = Number(out.match(/Errors:\s*(\d+)/)?.[1] ?? 0);
+    const failedCount = Number(failMatch?.[3] ?? 0);
+    const noTests = /No tests executed/i.test(out);
+    // PHPUnit 10+ exits non-zero for warnings/deprecations ("OK, but there were issues!");
+    // that is still a passing test run as long as no test failed or errored.
+    const passed = !noTests && failedCount === 0 && errors === 0 && (proc.status === 0 || /\bOK\b/.test(out));
+    const failures = failedCount + errors || (passed ? 0 : 1);
 
+    if (noTests) {
+      phpunitRes = {
+        status: "skipped",
+        tests: 0,
+        assertions: 0,
+        failures: 0,
+        summary: "No tests executed.",
+        reason: "Test configuration exists but no test cases were found.",
+        installHint: "Generate tests with the typo3-testing skill's scripts/generate-test.sh (install via: npx qa-agent doctor --with-testing-skill)",
+      };
+    } else
     phpunitRes = {
-      status: proc.status === 0 ? "passed" : "failed",
+      status: passed ? "passed" : "failed",
       tests,
       assertions,
       failures,
@@ -343,18 +361,32 @@ export function runCodeCheck(options: CodeCheckOptions): CodeCheckResult {
       let cfgPath = ownInfCfg;
       if (!cfgPath) {
         cfgPath = join(tmp, "infection.json5");
-        const phpunitCfg = ["phpunit.xml", "phpunit.xml.dist", "Tests/Unit/phpunit.xml"]
+        const phpunitCfg = ["phpunit.xml", "phpunit.xml.dist", "Tests/Unit/phpunit.xml", "Build/phpunit/UnitTests.xml"]
           .map((f) => join(extPath, f))
           .find((p) => existsSync(p));
         const cfgObj: Record<string, unknown> = {
           $schema: "https://raw.githubusercontent.com/infection/infection/0.29.0/resources/schema.json",
-          source: { directories: [existsSync(classesDir) ? "Classes" : "."] },
+          source: { directories: [existsSync(classesDir) ? classesDir : extPath] },
           logs: { json: jsonLog },
           mutators: { "@default": true },
           timeout: options.timeoutSec ?? 10,
         };
-        if (phpunitCfg) {
+        if (phpunitCfg && /^phpunit\.xml(\.dist)?$/.test(phpunitCfg.split("/").pop() ?? "")) {
           cfgObj.phpUnit = { configDir: dirname(phpunitCfg) };
+        } else if (phpunitCfg) {
+          // e.g. Build/phpunit/UnitTests.xml (typo3-testing skill layout): Infection only looks for phpunit.xml,
+          // so write a copy named phpunit.xml into the temp dir with relative paths made absolute.
+          const cfgDir = dirname(phpunitCfg);
+          const xml = readFileSync(phpunitCfg, "utf8").replace(
+            /(bootstrap|xsi:noNamespaceSchemaLocation)="([^"]+)"|<directory(?:\s[^>]*)?>([^<]+)<\/directory>|<exclude>([^<]+)<\/exclude>/g,
+            (m, attr, attrVal, dirVal, exclVal) => {
+              const val = (attrVal ?? dirVal ?? exclVal) as string;
+              if (val.startsWith("/") || /^[a-z]+:/i.test(val)) return m;
+              return m.replace(val, resolve(cfgDir, val));
+            },
+          );
+          writeFileSync(join(tmp, "phpunit.xml"), xml, "utf8");
+          cfgObj.phpUnit = { configDir: tmp };
         }
         writeFileSync(cfgPath, JSON.stringify(cfgObj, null, 2), "utf8");
       }
