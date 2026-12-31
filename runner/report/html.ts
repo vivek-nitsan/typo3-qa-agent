@@ -1,0 +1,270 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { CompareResult, QaRunResult } from "../types.js";
+
+function esc(str: unknown): string {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function imgToDataUri(filePath?: string): string | null {
+  if (!filePath || !existsSync(filePath)) return null;
+  try {
+    const buf = readFileSync(filePath);
+    return `data:image/png;base64,${buf.toString("base64")}`;
+  } catch {
+    return null;
+  }
+}
+
+function formatAiBadge(aiProvider: string, aiModel?: string): string {
+  if (aiModel && !aiProvider.includes(aiModel)) {
+    return `AI: ${aiProvider} ${aiModel}`;
+  }
+  return `AI: ${aiProvider}`;
+}
+
+const BASE_CSS = `
+:root { --bg:#f8fafc; --card:#ffffff; --border:#e2e8f0; --text:#0f172a; --muted:#64748b; --pass:#16a34a; --fail:#dc2626; --warn:#d97706; --info:#2563eb; }
+* { box-sizing:border-box; }
+body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); line-height:1.5; }
+.wrap { max-width:1280px; margin:0 auto; padding:28px 24px 64px; }
+.header { background:linear-gradient(135deg,#0f172a,#1e293b); color:#fff; padding:28px 32px; border-radius:14px; margin-bottom:24px; }
+.header h1 { margin:0 0 8px; font-size:24px; }
+.meta { display:flex; flex-wrap:wrap; gap:10px; font-size:13px; opacity:0.92; margin-top:12px; }
+.chip { background:rgba(255,255,255,0.14); padding:4px 10px; border-radius:999px; font-weight:500; }
+.chip-ai { background:#ff8700; color:#fff; font-weight:600; }
+.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:14px; margin-bottom:24px; }
+.kpi { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px 18px; }
+.kpi .label { font-size:12px; text-transform:uppercase; letter-spacing:0.05em; color:var(--muted); }
+.kpi .val { font-size:28px; font-weight:700; margin-top:4px; }
+.pass { color:var(--pass); } .fail { color:var(--fail); } .warn { color:var(--warn); } .info { color:var(--info); }
+.card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:20px; margin-bottom:18px; }
+.card h2 { margin:0 0 14px; font-size:18px; }
+.badge { display:inline-block; padding:2px 9px; border-radius:999px; font-size:12px; font-weight:600; text-transform:uppercase; }
+.b-passed, .b-expected, .b-matches { background:#dcfce7; color:#166534; }
+.b-failed, .b-regression, .b-critical, .b-high, .b-p0 { background:#fee2e2; color:#991b1b; }
+.b-skipped, .b-cosmetic, .b-medium, .b-p1 { background:#fef3c7; color:#92400e; }
+.b-blocked, .b-low, .b-info, .b-p2 { background:#dbeafe; color:#1e40af; }
+table { width:100%; border-collapse:collapse; font-size:14px; }
+th, td { text-align:left; padding:10px 12px; border-bottom:1px solid var(--border); vertical-align:top; }
+th { background:#f1f5f9; font-weight:600; color:#334155; }
+.screens { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:12px; margin-top:12px; }
+.screen-box { border:1px solid var(--border); border-radius:8px; overflow:hidden; background:#fff; }
+.screen-box .cap { font-size:12px; font-weight:600; padding:6px 10px; background:#f8fafc; border-bottom:1px solid var(--border); color:#475569; }
+.screen-box img { width:100%; height:auto; display:block; }
+.verdict-banner { padding:20px 24px; border-radius:12px; margin-bottom:20px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:16px; }
+.v-matches { background:#dcfce7; border:1px solid #86efac; color:#14532d; }
+.v-minor { background:#fef3c7; border:1px solid #fcd34d; color:#78350f; }
+.v-regressions { background:#fee2e2; border:1px solid #fca5a5; color:#7f1d1d; }
+.score-pill { font-size:32px; font-weight:800; padding:8px 18px; border-radius:12px; background:rgba(255,255,255,0.75); }
+.diff-lines { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; background:#0f172a; color:#e2e8f0; padding:10px 12px; border-radius:8px; overflow-x:auto; margin-top:10px; }
+.diff-add { color:#86efac; } .diff-rem { color:#fca5a5; }
+ul { margin:6px 0; padding-left:20px; }
+`;
+
+export function renderQaHtmlReport(result: QaRunResult): string {
+  const aiLabel = formatAiBadge(result.aiProvider, result.aiModel);
+
+  const tcRows = result.results
+    .map((r) => {
+      const thumbs = r.screenshots
+        .map((s, idx) => {
+          const uri = imgToDataUri(s);
+          if (!uri) return "";
+          const cap = s.includes("backend") ? "Backend FormEngine" : s.includes("frontend") ? "Frontend Rendered" : `Capture ${idx + 1}`;
+          return `<div class="screen-box"><div class="cap">${esc(cap)}</div><img src="${uri}" alt="${esc(r.name)}"/></div>`;
+        })
+        .filter(Boolean)
+        .join("");
+
+      return `
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+          <div>
+            <strong>${esc(r.id)} — ${esc(r.name)}</strong>
+            <span style="color:var(--muted);font-size:13px;margin-left:8px">CType: <code>${esc(r.ctype)}</code> · ${esc(r.category)} · ${r.durationMs} ms</span>
+          </div>
+          <span class="badge b-${esc(r.status)}">${esc(r.status)}</span>
+        </div>
+        <p style="margin:8px 0 0;font-size:14px;color:#334155">${esc(r.details)}</p>
+        ${r.consoleErrors.length ? `<p style="color:var(--fail);font-size:13px">Console errors: ${esc(r.consoleErrors.join(" | "))}</p>` : ""}
+        ${r.failedRequests.length ? `<p style="color:var(--fail);font-size:13px">Failed requests: ${esc(r.failedRequests.join(" | "))}</p>` : ""}
+        ${r.phpErrors.length ? `<p style="color:var(--fail);font-size:13px">PHP/TYPO3 errors: ${esc(r.phpErrors.join(" | "))}</p>` : ""}
+        ${thumbs ? `<div class="screens">${thumbs}</div>` : ""}
+      </div>`;
+    })
+    .join("");
+
+  const issuesHtml =
+    result.issues.length === 0
+      ? `<p style="color:var(--pass);font-weight:600">No issues detected during this QA run.</p>`
+      : `<table><thead><tr><th>Severity</th><th>Issue</th><th>Expected vs Actual</th><th>Repro / Suggested Fix</th></tr></thead><tbody>${result.issues
+          .map(
+            (i) => `<tr>
+              <td><span class="badge b-${esc(i.severity)}">${esc(i.severity)}</span></td>
+              <td><strong>${esc(i.title)}</strong>${i.testCaseId ? `<br/><small>${esc(i.testCaseId)}</small>` : ""}</td>
+              <td><strong>Expected:</strong> ${esc(i.expected)}<br/><strong>Actual:</strong> ${esc(i.actual)}</td>
+              <td>${i.reproSteps.length ? `<ul>${i.reproSteps.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : ""}${i.suggestedFix ? `<div><strong>Fix:</strong> ${esc(i.suggestedFix)}</div>` : ""}</td>
+            </tr>`,
+          )
+          .join("")}</tbody></table>`;
+
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"/><title>TYPO3 QA Report — ${esc(result.runId)}</title><style>${BASE_CSS}</style></head>
+<body><div class="wrap">
+  <div class="header">
+    <h1>TYPO3 Backend QA/QC Report</h1>
+    <div>Instruction: <strong>${esc(result.instruction)}</strong></div>
+    <div class="meta">
+      <span class="chip chip-ai">${esc(aiLabel)}</span>
+      <span class="chip">TYPO3 ${esc(result.typo3Version)}</span>
+      <span class="chip">PHP ${esc(result.phpVersion)}</span>
+      <span class="chip">Target: ${esc(result.baseUrl)}</span>
+      <span class="chip">Run ID: ${esc(result.runId)}</span>
+      <span class="chip">Finished: ${esc(result.finishedAt)}</span>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="kpi"><div class="label">Total Cases</div><div class="val info">${result.summary.total}</div></div>
+    <div class="kpi"><div class="label">Passed</div><div class="val pass">${result.summary.passed}</div></div>
+    <div class="kpi"><div class="label">Failed</div><div class="val fail">${result.summary.failed}</div></div>
+    <div class="kpi"><div class="label">Skipped</div><div class="val warn">${result.summary.skipped}</div></div>
+    <div class="kpi"><div class="label">Blocked</div><div class="val">${result.summary.blocked}</div></div>
+  </div>
+
+  <div class="card">
+    <h2>Coverage</h2>
+    <p><strong>Tested CTypes:</strong> ${esc(result.testedCTypes.join(", ") || "None")}</p>
+    <p><strong>Tested Plugins:</strong> ${esc(result.testedPlugins.join(", ") || "None")}</p>
+    <p><strong>Tested Modules:</strong> ${esc(result.testedModules.join(", ") || "None")}</p>
+    ${result.qaPageUrl ? `<p><strong>Isolated QA Page:</strong> UID ${result.qaPageUid} (${esc(result.qaPageUrl)})</p>` : ""}
+  </div>
+
+  <div class="card"><h2>Identified Issues (${result.issues.length})</h2>${issuesHtml}</div>
+
+  <h2 style="margin:24px 0 12px">Executed Test Cases (${result.results.length})</h2>
+  ${tcRows}
+</div></body></html>`;
+}
+
+export function renderCompareHtmlReport(result: CompareResult): string {
+  const aiLabel = formatAiBadge(result.aiProvider, result.aiModel);
+  const bannerCls =
+    result.verdict.verdict === "matches"
+      ? "v-matches"
+      : result.verdict.verdict === "matches with minor differences"
+        ? "v-minor"
+        : "v-regressions";
+
+  const fixRows =
+    result.verdict.fixList.length === 0
+      ? `<p style="color:var(--pass);font-weight:600">No fixes required — candidate matches baseline.</p>`
+      : `<table><thead><tr><th>Priority</th><th>Area</th><th>Class</th><th>Description &amp; Likely Cause</th><th>Suggested Fix</th></tr></thead><tbody>${result.verdict.fixList
+          .map(
+            (f) => `<tr>
+              <td><span class="badge b-${esc(f.priority.toLowerCase())}">${esc(f.priority)}</span></td>
+              <td><code>${esc(f.area)}</code></td>
+              <td><span class="badge b-${esc(f.classification)}">${esc(f.classification)}</span></td>
+              <td>${esc(f.description)}${f.likelyCause ? `<br/><small style="color:var(--muted)">Likely cause: ${esc(f.likelyCause)}</small>` : ""}</td>
+              <td>${esc(f.suggestedFix)}</td>
+            </tr>`,
+          )
+          .join("")}</tbody></table>`;
+
+  const invHtml = result.inventoryDiff
+    ? `<div class="card">
+        <h2>Inventory Diff (Baseline vs Candidate)</h2>
+        <p><strong>Added CTypes:</strong> ${esc(result.inventoryDiff.addedCTypes.join(", ") || "None")}</p>
+        <p><strong>Removed CTypes:</strong> ${esc(result.inventoryDiff.removedCTypes.join(", ") || "None")}</p>
+        <p><strong>Added Plugins:</strong> ${esc(result.inventoryDiff.addedPlugins.join(", ") || "None")}</p>
+        <p><strong>Removed Plugins:</strong> ${esc(result.inventoryDiff.removedPlugins.join(", ") || "None")}</p>
+        <p><strong>Plugin Migrations (list_type → CType):</strong> ${esc(result.inventoryDiff.migratedPlugins.map((m) => `${m.identifier} (${m.from}→${m.to})`).join(", ") || "None")}</p>
+      </div>`
+    : "";
+
+  const pagesHtml = result.pages
+    .map((p) => {
+      const bUri = imgToDataUri(p.baselineScreenshot);
+      const cUri = imgToDataUri(p.candidateScreenshot);
+      const dUri = imgToDataUri(p.diffScreenshot);
+
+      const diffLines =
+        p.addedLines.length || p.removedLines.length
+          ? `<div class="diff-lines">${p.removedLines
+              .slice(0, 6)
+              .map((l) => `<div class="diff-rem">- ${esc(l)}</div>`)
+              .join("")}${p.addedLines
+              .slice(0, 6)
+              .map((l) => `<div class="diff-add">+ ${esc(l)}</div>`)
+              .join("")}</div>`
+          : "";
+
+      return `<div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+          <div>
+            <strong><code>${esc(p.slug)}</code></strong>
+            <span style="color:var(--muted);font-size:13px;margin-left:8px">HTTP ${p.baselineStatus} → ${p.candidateStatus} · Pixel diff: ${(p.pixelDiffRatio * 100).toFixed(2)}% · Text similarity: ${Math.round(p.textSimilarity * 100)}%</span>
+          </div>
+          <span class="badge b-${esc(p.classification)}">${esc(p.classification)}</span>
+        </div>
+        <p style="margin:8px 0 0;font-size:14px;color:#334155">${esc(p.reason)}</p>
+        ${diffLines}
+        <div class="screens">
+          ${bUri ? `<div class="screen-box"><div class="cap">Baseline (TYPO3 ${esc(result.baseline.typo3Version)})</div><img src="${bUri}" alt="Baseline ${esc(p.slug)}"/></div>` : ""}
+          ${cUri ? `<div class="screen-box"><div class="cap">Candidate (TYPO3 ${esc(result.candidate.typo3Version)})</div><img src="${cUri}" alt="Candidate ${esc(p.slug)}"/></div>` : ""}
+          ${dUri ? `<div class="screen-box"><div class="cap">Pixel Diff (${(p.pixelDiffRatio * 100).toFixed(2)}%)</div><img src="${dUri}" alt="Diff ${esc(p.slug)}"/></div>` : ""}
+        </div>
+      </div>`;
+    })
+    .join("");
+
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"/><title>TYPO3 Upgrade Comparison — ${esc(result.runId)}</title><style>${BASE_CSS}</style></head>
+<body><div class="wrap">
+  <div class="header">
+    <h1>TYPO3 Upgrade &amp; Version Comparison Report</h1>
+    <div>Comparing <strong>${esc(result.baseline.url)}</strong> (TYPO3 ${esc(result.baseline.typo3Version)}) → <strong>${esc(result.candidate.url)}</strong> (TYPO3 ${esc(result.candidate.typo3Version)})</div>
+    <div class="meta">
+      <span class="chip chip-ai">${esc(aiLabel)}</span>
+      <span class="chip">Baseline: TYPO3 ${esc(result.baseline.typo3Version)} (read-only)</span>
+      <span class="chip">Candidate: TYPO3 ${esc(result.candidate.typo3Version)}</span>
+      <span class="chip">Pages: ${result.pages.length}</span>
+      <span class="chip">Run ID: ${esc(result.runId)}</span>
+    </div>
+  </div>
+
+  <div class="verdict-banner ${bannerCls}">
+    <div>
+      <div style="font-size:12px;text-transform:uppercase;font-weight:700;letter-spacing:0.06em">Final Verdict</div>
+      <div style="font-size:24px;font-weight:800;text-transform:capitalize">${esc(result.verdict.verdict)}</div>
+      <div style="margin-top:4px;font-size:14px">${esc(result.verdict.summary)}</div>
+    </div>
+    <div class="score-pill">${result.verdict.parityScore}% Parity</div>
+  </div>
+
+  <div class="card">
+    <h2>Prioritized Fix List (${result.verdict.fixList.length})</h2>
+    ${fixRows}
+  </div>
+
+  ${invHtml}
+
+  ${result.changelogNotes.length ? `<div class="card"><h2>Version Step Changelog Context</h2><ul>${result.changelogNotes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></div>` : ""}
+
+  <h2 style="margin:24px 0 12px">Page-by-Page Side-by-Side Comparison (${result.pages.length})</h2>
+  ${pagesHtml}
+</div></body></html>`;
+}
+
+export function writeHtmlReport(inputJsonPath: string, outputHtmlPath: string): string {
+  const data = JSON.parse(readFileSync(inputJsonPath, "utf8")) as QaRunResult | CompareResult;
+  const html = data.mode === "compare" ? renderCompareHtmlReport(data) : renderQaHtmlReport(data);
+  mkdirSync(dirname(outputHtmlPath), { recursive: true });
+  writeFileSync(outputHtmlPath, html, "utf8");
+  return outputHtmlPath;
+}
