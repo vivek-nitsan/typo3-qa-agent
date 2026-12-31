@@ -22,6 +22,8 @@ Open the project in Cursor or Grok and ask, for example:
 
 That's it. On the first run it sets itself up: it finds your DDEV site and creates a `qa_bot` login. No extension is installed into your project. Composer and classic (non-Composer) installs both work. If something is missing, a setup page opens (`scripts/qa.sh setup`, or answer the questions in chat). Settings are kept in `<project>/.qa-agent/` (already added to `.gitignore`).
 
+Prefer a screen? Run `scripts/qa.sh ui` to open the QA dashboard (settings, run, progress, reports).
+
 ## Safety
 
 - Local hosts are allowed by default. A remote staging URL is allowed only after it is added in setup with the "this is not production" confirmation, which adds it to `QA_ALLOWED_HOSTS`. Live is always read-only.

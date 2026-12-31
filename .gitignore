@@ -15,3 +15,5 @@ NOTES-dev.md
 .agents/
 .cursor/skills/typo3-testing
 skills-lock.json
+.qa-agent/
+projects.json

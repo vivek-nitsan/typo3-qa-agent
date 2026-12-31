@@ -1,3 +1,8 @@
+import { startUiServer } from "./ui/server.js";
+import { findProjectDir } from "./project.js";
+import { runBackendComparison } from "./compare/backend.js";
+import { inspectProject } from "./project.js";
+import { qaFetch } from "./http-auth.js";
 import { computeCoverage, coverageLimit } from "./coverage.js";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -178,6 +183,9 @@ program
   .option("--verdict-from-file <file>", "Load CompareVerdict JSON written by host agent or human")
   .option("--run-id <id>", "Explicit run ID")
   .option("-o, --out-dir <dir>", "Output directory")
+  .option("--old-project <dir>", "Old/live TYPO3 project folder for the backend comparison (QA_OLD_PROJECT_DIR)")
+  .option("--new-project <dir>", "New/staging TYPO3 project folder for the backend comparison (QA_NEW_PROJECT_DIR)")
+  .option("--no-backend", "Skip the backend comparison")
   .action(async (posBase: string | undefined, posCand: string | undefined, opts) => {
     const mode = (process.env.QA_MODE ?? "").trim();
     let baselineUrl = posBase || opts.baseline;
@@ -219,6 +227,47 @@ program
     });
 
     const outBase = resolve(opts.outDir ?? config.outputDir, `compare-${result.runId}`);
+    if (opts.backend !== false) {
+      const side = (dir: string | undefined) => {
+        if (!dir || !existsSync(dir)) return undefined;
+        const info = inspectProject(dir);
+        return info ? { cli: info.typo3Cli, dir: info.projectDir } : undefined;
+      };
+      const oldDir = opts.oldProject ?? process.env.QA_OLD_PROJECT_DIR;
+      const newDir = opts.newProject ?? process.env.QA_NEW_PROJECT_DIR ?? (mode !== "staging-live" && mode !== "upgrade" ? process.env.QA_PROJECT_DIR : undefined);
+      const backend = runBackendComparison(side(oldDir), side(newDir));
+      if (backend.gridCheck?.pages?.length && backend.gridCheck.applicable) {
+        const bad: string[] = [];
+        for (const pid of backend.gridCheck.pages.slice(0, 20)) {
+          const u = candidateUrl.replace(/\/$/, "") + "/index.php?id=" + pid;
+          try {
+            const res = await qaFetch(u, { method: "GET" });
+            if (res.status >= 400) bad.push(pid + " (HTTP " + res.status + ")");
+          } catch {
+            bad.push(pid + " (no response)");
+          }
+        }
+        backend.differences.push(bad.length
+          ? { area: "Grid to container", severity: "high", message: "Pages with containers that do not render: " + bad.join(", ") }
+          : { area: "Grid to container", severity: "info", message: "All " + Math.min(backend.gridCheck.pages.length, 20) + " page(s) with grids/containers render on the new site." });
+      }
+      const file = resolve(outBase, "compare-results.json");
+      const data = JSON.parse(readFileSync(file, "utf8"));
+      data.backend = backend;
+      const serious = backend.differences.filter((x) => x.severity === "high");
+      if (serious.length && data.verdict) {
+        data.verdict.backendDifferences = serious.length;
+        if (/match|pass|ok/i.test(String(data.verdict.verdict))) data.verdict.verdict = "differences found";
+        data.verdict.summary = String(data.verdict.summary ?? "") + " Backend comparison found " + serious.length + " high-severity difference(s).";
+        result.verdict.verdict = data.verdict.verdict;
+      }
+      writeFileSync(file, JSON.stringify(data, null, 2), "utf8");
+      if (!backend.available) console.log("[compare] Backend: " + backend.note);
+      else {
+        console.log("[compare] Backend: " + backend.differences.length + " difference(s), " + serious.length + " high");
+        for (const x of backend.differences) console.log("  [" + x.severity + "] " + x.area + ": " + x.message);
+      }
+    }
     const htmlPath = writeHtmlReport(resolve(outBase, "compare-results.json"), resolve(outBase, "report.html"));
     console.log(
       `[compare] Verdict: ${result.verdict.verdict.toUpperCase()} (${result.verdict.parityScore}% parity) | AI: ${result.aiProvider}`,
@@ -514,6 +563,18 @@ program
 // SETUP: browser page (default), --cli questions, or flags for headless use
 // ====================================================
 program
+  .command("ui")
+  .description("Open the local QA dashboard (projects, settings, run, progress, reports, discovery)")
+  .option("--project <dir>", "TYPO3 project folder (default: detected from the current folder)")
+  .option("--port <n>", "Port (default 4322, or a free port)")
+  .option("--no-open", "Do not open the browser, only print the dashboard URL")
+  .action(async (opts) => {
+    const dir = opts.project ? resolve(opts.project) : (findProjectDir(process.cwd()) ?? process.cwd());
+    await startUiServer({ projectDir: dir, port: opts.port ? Number(opts.port) : undefined, open: opts.open !== false });
+    await new Promise(() => undefined);
+  });
+
+program
   .command("setup")
   .description("Open the setup page in the browser (or use --cli / flags) and save <project>/.qa-agent/.env")
   .option("--project <dir>", "TYPO3 project folder (default: detected from the current folder)")
@@ -590,6 +651,10 @@ program
     if (!opts.keep) {
       const clean = await runCleanup({ runId, config, manifestPath: result.manifestPath ?? undefined, hard: Boolean(config.typo3Cli), applicationContext: discovery.applicationContext });
       console.log("[retest] Cleanup: " + clean.details);
+    }
+    if (!opts.keep && !keepQaUser(false)) {
+      const note = removeQaUsersAndFiles(config);
+      if (note) console.log("[retest] " + note);
     }
     console.log("\nReport: " + htmlPath);
     if (result.summary.failed > 0) process.exitCode = 1;
