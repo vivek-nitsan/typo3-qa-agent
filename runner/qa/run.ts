@@ -5,7 +5,8 @@ import { chromium } from "playwright";
 import { runAxeAudit } from "../a11y/axe.js";
 import { detectPhpOrTypo3ErrorsInHtml } from "../adapters/base.js";
 import { getAdapterForVersion } from "../adapters/index.js";
-import { assertWriteAllowed, QaConfig, redactSecrets } from "../config.js";
+import { assertWriteAllowed, QaConfig, redactSecrets, typo3CliCwd } from "../config.js";
+import { runStepsCase } from "./steps.js";
 import {
   A11yResult,
   Discovery,
@@ -42,14 +43,14 @@ function createFixtureViaCli(
   extraArgs = "",
 ): { uid: number; slug?: string } {
   const cmd = `${cli} qa:fixture --action=${action} --run-id=${runId} ${extraArgs}`;
-  const raw = execSync(cmd, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const raw = execSync(cmd, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], cwd: typo3CliCwd() });
   return JSON.parse(raw.slice(raw.indexOf("{"))) as { uid: number; slug?: string };
 }
 
 function verifyDbRow(cli: string, table: string, uid: number, runId: string): Record<string, unknown> | null {
   try {
     const cmd = `${cli} qa:fixture --action=verify --run-id=${runId} --table=${table} --uid=${uid}`;
-    const raw = execSync(cmd, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const raw = execSync(cmd, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], cwd: typo3CliCwd() });
     const parsed = JSON.parse(raw.slice(raw.indexOf("{"))) as { record?: Record<string, unknown> | null; row?: Record<string, unknown> | null };
     return parsed.record ?? parsed.row ?? null;
   } catch {
@@ -69,7 +70,7 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
     assertWriteAllowed({ url: config.baseUrl, allowedHosts: config.allowedHosts, applicationContext: discovery?.applicationContext, isProduction: discovery?.isProduction });
   }
 
-  const outDir = resolve(options.outDir, `qa-${runId}`);
+  const outDir = resolve(options.outDir || config.outputDir || "qa-reports", `qa-${runId}`);
   const shotsDir = join(outDir, "screenshots");
   mkdirSync(shotsDir, { recursive: true });
 
@@ -205,7 +206,35 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
         // ============================================================
         // BRANCH 1: BACKEND MODULE SMOKE CHECK
         // ============================================================
-        if (tc.targetType === "module" && tc.moduleIdentifier) {
+        if (tc.targetType === "steps") {
+          const outcome = await runStepsCase(tc.steps ?? [], {
+            config,
+            context,
+            adapter,
+            runId,
+            shotsDir,
+            manifestRecords: manifest.records,
+          }, tc.id);
+          status = outcome.passed ? "passed" : "failed";
+          details = [...outcome.log, ...outcome.failures].join(" | ");
+          tcScreenshots.push(...outcome.screenshots);
+          phpErrors.push(...outcome.phpErrors);
+          for (const f of outcome.failures) {
+            tcIssues.push({
+              severity: "high",
+              title: tc.name + ": " + f.split(":")[0],
+              testCaseId: tc.id,
+              expected: "All steps succeed",
+              actual: f,
+              reproSteps: outcome.log,
+              screenshot: outcome.screenshots[outcome.screenshots.length - 1],
+            });
+          }
+        }
+        // ============================================================
+        // BRANCH 1: BACKEND MODULE SMOKE CHECK
+        // ============================================================
+        else if (tc.targetType === "module" && tc.moduleIdentifier) {
           testedModules.add(tc.moduleIdentifier);
           await adapter.dismissUnsavedModalIfPresent(bePage);
           const modRes = await adapter.openBackendModule(bePage, tc.moduleIdentifier);

@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { buildTestPlan } from "../ai/provider.js";
 import { QaConfig } from "../config.js";
-import { Discovery, TestPlan, TestPlanSchema } from "../types.js";
+import { Discovery, parseTestPlan, TestPlan } from "../types.js";
 
 export interface PlanOptions {
   discovery?: Discovery;
@@ -19,7 +19,7 @@ export async function runPlan(options: PlanOptions): Promise<TestPlan> {
 
   if (options.fromFile) {
     const raw = JSON.parse(readFileSync(options.fromFile, "utf8")) as Record<string, unknown>;
-    plan = TestPlanSchema.parse({
+    plan = parseTestPlan({
       ...raw,
       aiProvider: (raw.aiProvider as string) || "Host Agent",
       generatedAt: (raw.generatedAt as string) || new Date().toISOString(),

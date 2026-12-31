@@ -1,4 +1,5 @@
 import dotenv from "dotenv";
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
 dotenv.config();
@@ -20,6 +21,8 @@ export interface QaConfig {
   headless: boolean;
   outputDir: string;
   dryRun: boolean;
+  /** TYPO3 project directory; TYPO3 CLI commands run with this working directory (needed for "ddev exec"). */
+  projectDir: string;
 }
 
 const DEFAULT_ALLOWED_HOSTS = ["localhost", "127.0.0.1", "::1", "*.ddev.site", "*.local"];
@@ -60,6 +63,7 @@ export function loadConfig(overrides: Partial<QaConfig> = {}): QaConfig {
     headless: overrides.headless ?? (process.env.QA_HEADLESS ?? "true").toLowerCase() !== "false",
     outputDir: resolve(overrides.outputDir ?? process.env.QA_OUTPUT_DIR ?? "qa-reports"),
     dryRun: overrides.dryRun ?? (process.env.QA_DRY_RUN ?? "false").toLowerCase() === "true",
+    projectDir: overrides.projectDir ?? (process.env.QA_PROJECT_DIR ?? "").trim(),
   };
 }
 
@@ -121,4 +125,29 @@ export function generateRunId(): string {
   const stamp = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}-${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}`;
   const rand = Math.random().toString(36).slice(2, 6);
   return `${stamp}-${rand}`;
+}
+
+/** Working directory for TYPO3 CLI commands (QA_PROJECT_DIR), or undefined for the current directory. */
+export function typo3CliCwd(): string | undefined {
+  const dir = (process.env.QA_PROJECT_DIR ?? "").trim();
+  if (!dir) return undefined;
+  const abs = resolve(dir);
+  if (!existsSync(abs)) {
+    throw new Error(`QA_PROJECT_DIR "${dir}" does not exist. Set it to the TYPO3 project folder (the one containing .ddev or vendor/bin/typo3).`);
+  }
+  return abs;
+}
+
+/** True when the CLI uses DDEV but neither the working directory nor QA_PROJECT_DIR is a DDEV project. */
+export function ddevProjectMissing(cli: string, cwd = process.cwd()): boolean {
+  if (!/(^|\s|\/)ddev\s/.test(cli + " ")) return false;
+  const dir = typo3CliCwd() ?? cwd;
+  let cur = dir;
+  for (let i = 0; i < 20; i++) {
+    if (existsSync(resolve(cur, ".ddev", "config.yaml"))) return false;
+    const parent = resolve(cur, "..");
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return true;
 }

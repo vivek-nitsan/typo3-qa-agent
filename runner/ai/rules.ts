@@ -138,6 +138,24 @@ export function isWholeTestingInstruction(instruction: string): boolean {
   );
 }
 
+const SKIP_CTYPES = new Set(["div"]);
+const SKIP_PLUGINS = new Set(["news_newsdetail", "news_newsselectedlist"]);
+
+/** Content types that usually come from extensions: ns_t3*, nst3*, tonictypes, content blocks (vendor_name). */
+function isExtensionCtype(ctype: string): boolean {
+  return /^(ns_?t3|nst3|tonic|tx_|dce_)/i.test(ctype);
+}
+
+function isUntestableTable(table: RecordTableDef): boolean {
+  const name = table.table.toLowerCase();
+  return /(oauth|bulk|queue|scheduler|cache|session|token|job|task_group|domain_model_dce$)/.test(name);
+}
+
+function pickSmokeModules(discovery: Discovery): string[] {
+  const preferredModules = ["dashboard", "web_layout", "records", "web_list", "site_configuration", "media_management", "web_newsAdministration", "recycler"];
+  return preferredModules.filter((id) => discovery.modules.some((m) => m.identifier === id));
+}
+
 export function generateTestPlanWithRules(
   discovery: Discovery,
   instruction: string,
@@ -145,7 +163,10 @@ export function generateTestPlanWithRules(
 ): TestPlan {
   const lower = instruction.toLowerCase();
   const wholeTesting = Boolean(options.wholeTesting) || isWholeTestingInstruction(instruction);
-  const maxCases = options.maxCases ?? (wholeTesting || /\ball\b/.test(instruction.toLowerCase()) ? 40 : 10);
+  const envCap = Number(process.env.QA_MAX_CASES);
+  const maxCases =
+    options.maxCases ??
+    (Number.isFinite(envCap) && envCap > 0 ? Math.floor(envCap) : wholeTesting || /\ball\b/.test(instruction.toLowerCase()) ? 40 : 10);
   const cases: TestCase[] = [];
   let idx = 1;
   const nextId = () => `tc-${String(idx++).padStart(3, "0")}`;
@@ -201,9 +222,12 @@ export function generateTestPlanWithRules(
         const found = discovery.contentElements.find((c) => c.ctype === ct);
         if (found) selectedCEs.push(found);
       }
-      // Include custom non-plugin CEs too
+      // Include custom content elements from extensions (ns_t3*, tonictypes, content blocks, themes, ...).
+      // Elements that are also registered as plugins are covered by the plugin cases below.
       for (const ce of discovery.contentElements) {
-        if (ce.isCustom && !discovery.plugins.some((p) => p.ctype === ce.ctype) && !selectedCEs.some((s) => s.ctype === ce.ctype)) {
+        if (SKIP_CTYPES.has(ce.ctype)) continue;
+        const isPlugin = discovery.plugins.some((p) => p.ctype === ce.ctype);
+        if ((ce.isCustom || isExtensionCtype(ce.ctype)) && !isPlugin && !selectedCEs.some((s) => s.ctype === ce.ctype)) {
           selectedCEs.push(ce);
         }
       }
@@ -224,8 +248,20 @@ export function generateTestPlanWithRules(
     }
   }
 
+  selectedCEs = selectedCEs.filter((ce) => !SKIP_CTYPES.has(ce.ctype));
+  const skipped: string[] = [];
+  // Whole testing shares the cap between categories so plugins, records and modules are not starved by many CEs.
+  const moduleCandidates = wholeTesting ? pickSmokeModules(discovery) : [];
+  const reserveModules = Math.min(moduleCandidates.length, 6, Math.max(1, Math.floor(maxCases * 0.15)));
+  const ceBudget = wholeTesting
+    ? Math.max(1, maxCases - reserveModules - Math.min(8, Math.floor(maxCases * 0.25), discovery.plugins.length) - Math.min(6, Math.floor(maxCases * 0.2), selectedTables.length))
+    : maxCases;
+
   for (const ce of selectedCEs) {
-    if (cases.length >= maxCases) break;
+    if (cases.length >= Math.min(maxCases, ceBudget)) {
+      skipped.push("CE " + ce.ctype);
+      continue;
+    }
     const suffix = `${ce.ctype}-${idx}`;
     const fields = buildPositiveFields(ce, suffix);
     const expectedText = ce.ctype === "html" ? [`QA HTML Block ${suffix}`] : [String(fields.header)];
@@ -266,12 +302,20 @@ export function generateTestPlanWithRules(
       }
       return lower.includes(p.identifier.toLowerCase());
     });
-    const pluginsToTest = wholeTesting
-      ? matchedPlugins.slice(0, 4)
-      : matchedPlugins.slice(0, 2);
+    const pluginsToTest = wholeTesting ? matchedPlugins : matchedPlugins.slice(0, 2);
+    const pluginBudget = wholeTesting
+      ? Math.max(cases.length, maxCases - reserveModules - Math.min(6, Math.floor(maxCases * 0.2), selectedTables.length))
+      : maxCases;
 
     for (const plugin of pluginsToTest) {
-      if (cases.length >= maxCases) break;
+      if (SKIP_PLUGINS.has(plugin.identifier)) {
+        skipped.push("plugin " + plugin.identifier + " (needs existing records)");
+        continue;
+      }
+      if (cases.length >= pluginBudget) {
+        skipped.push("plugin " + plugin.identifier);
+        continue;
+      }
       const suffix = `plugin-${idx}`;
       const headerVal = `QA Plugin ${plugin.identifier} ${suffix}`;
       cases.push({
@@ -295,7 +339,14 @@ export function generateTestPlanWithRules(
   // 3. Record Tables (ONLY when explicitly asked or wholeTesting/--all)
   const hasNewsPlugin = discovery.plugins.some((p) => p.ctype === "news_pi1" || p.identifier === "news_pi1");
   for (const tbl of selectedTables) {
-    if (cases.length >= maxCases) break;
+    if (wholeTesting && !namedTables.includes(tbl) && isUntestableTable(tbl)) {
+      skipped.push("table " + tbl.table + " (internal/queue/configuration table)");
+      continue;
+    }
+    if (cases.length >= maxCases - (wholeTesting ? Math.min(reserveModules, Math.max(0, maxCases - cases.length)) : 0)) {
+      skipped.push("table " + tbl.table);
+      continue;
+    }
     const suffix = `rec-${idx}`;
     const fields = buildRecordFields(tbl, suffix);
     const labelField = tbl.ctrl.label || "title";
@@ -323,13 +374,7 @@ export function generateTestPlanWithRules(
 
   // 4. Backend Module Smoke Checks (ONLY in wholeTesting / --all)
   if (wholeTesting && discovery.modules.length > 0) {
-    const preferredModules = ["dashboard", "web_layout", "records", "web_list", "site_configuration", "media_management", "web_newsAdministration", "recycler"];
-    const smokeModules: string[] = [];
-    for (const id of preferredModules) {
-      if (discovery.modules.some((m) => m.identifier === id)) {
-        smokeModules.push(id);
-      }
-    }
+    const smokeModules = moduleCandidates;
     for (const modId of smokeModules.slice(0, 6)) {
       if (cases.length >= maxCases) break;
       const mod = discovery.modules.find((m) => m.identifier === modId);
@@ -348,6 +393,13 @@ export function generateTestPlanWithRules(
         expectedFrontendText: [],
       });
     }
+  }
+
+  if (skipped.length > 0) {
+    console.warn(
+      "[plan] " + skipped.length + " candidate(s) skipped or over the QA_MAX_CASES cap (" + maxCases + "): " +
+        skipped.slice(0, 25).join(", ") + (skipped.length > 25 ? ", ..." : ""),
+    );
   }
 
   if (cases.length === 0) {

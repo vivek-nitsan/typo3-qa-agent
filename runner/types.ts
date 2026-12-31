@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { StepSchema, validateSteps } from "./qa/steps.js";
 
 // ==========================================
 // 1. Discovery Schema (output of qa:discover)
@@ -104,6 +105,8 @@ export const DiscoverySchema = z.object({
   schemaVersion: z.string().default("1.1"),
   discoveredAt: z.string(),
   source: z.enum(["cli", "ui-fallback"]).optional(),
+  /** UI fallback only: inventories that could not be read from the backend UI (their arrays are empty, not "none exist"). */
+  undetected: z.array(z.string()).optional(),
   typo3Version: z.string(),
   majorVersion: z.number(),
   phpVersion: z.string().default("unknown"),
@@ -140,8 +143,10 @@ export const TestActionSchema = z.enum([
 export const TestCaseSchema = z.object({
   id: z.string(),
   name: z.string(),
-  category: z.enum(["positive", "negative", "edge", "plugin", "lifecycle", "record", "module"]),
-  targetType: z.enum(["content_element", "plugin", "record", "module"]),
+  category: z.enum(["positive", "negative", "edge", "plugin", "lifecycle", "record", "module"]).default("positive"),
+  targetType: z.enum(["content_element", "plugin", "record", "module", "steps"]),
+  /** Only for targetType "steps": ordered browser steps written by the host agent. */
+  steps: z.array(StepSchema).optional(),
   ctype: z.string().default(""),
   table: z.string().optional(),
   labelField: z.string().optional(),
@@ -149,7 +154,7 @@ export const TestCaseSchema = z.object({
   moduleIdentifier: z.string().optional(),
   listType: z.string().nullable().optional(),
   wizardGroup: z.string().optional(),
-  description: z.string(),
+  description: z.string().default(""),
   fields: z.record(z.union([z.string(), z.number(), z.boolean()])).default({}),
   flexFormFields: z.record(z.union([z.string(), z.number(), z.boolean()])).default({}),
   actions: z.array(TestActionSchema).default(["create", "verify_frontend"]),
@@ -160,19 +165,44 @@ export const TestCaseSchema = z.object({
 
 export const TestPlanSchema = z.object({
   schemaVersion: z.string().default("1.1"),
-  generatedAt: z.string(),
-  instruction: z.string(),
+  generatedAt: z.string().default(() => new Date().toISOString()),
+  instruction: z.string().default(""),
   wholeTesting: z.boolean().default(false),
-  aiProvider: z.string(),
+  aiProvider: z.string().default("Host Agent"),
   aiModel: z.string().optional(),
-  typo3Version: z.string(),
-  majorVersion: z.number(),
+  typo3Version: z.string().default("unknown"),
+  majorVersion: z.number().default(14),
   rootPageId: z.number().default(1),
   testCases: z.array(TestCaseSchema).min(1),
 });
 
 export type TestCase = z.infer<typeof TestCaseSchema>;
 export type TestPlan = z.infer<typeof TestPlanSchema>;
+
+/** Parse a plan written by the host agent and throw one readable error listing every problem. */
+export function parseTestPlan(raw: unknown): TestPlan {
+  const problems: string[] = [];
+  const cases = raw && typeof raw === "object" && Array.isArray((raw as { testCases?: unknown }).testCases)
+    ? ((raw as { testCases: unknown[] }).testCases)
+    : null;
+  if (!cases) problems.push('"testCases" must be an array with at least one test case.');
+  cases?.forEach((c, i) => {
+    const tc = c as Record<string, unknown>;
+    const id = typeof tc?.id === "string" ? tc.id : "testCases[" + i + "]";
+    if (tc?.targetType === "steps") problems.push(...validateSteps(tc.steps, id));
+  });
+  const parsed = TestPlanSchema.safeParse(raw);
+  if (!parsed.success) {
+    for (const issue of parsed.error.issues) {
+      const msg = issue.path.join(".") + ": " + issue.message;
+      if (!problems.some((p) => p.includes(issue.message) && issue.path[0] === "testCases")) problems.push(msg);
+    }
+  }
+  if (problems.length > 0 || !parsed.success) {
+    throw new Error("The test plan is not valid:\n  - " + problems.join("\n  - ") + "\nSee skills/typo3-qa/references/plan-schema.md for the format and examples.");
+  }
+  return parsed.data!;
+}
 
 // ==========================================
 // 3. QA Run Result Schema (output of run)
@@ -194,7 +224,7 @@ export const TestCaseResultSchema = z.object({
   id: z.string(),
   name: z.string(),
   category: z.string(),
-  targetType: z.enum(["content_element", "plugin", "record", "module"]).default("content_element"),
+  targetType: z.enum(["content_element", "plugin", "record", "module", "steps"]).default("content_element"),
   ctype: z.string().default(""),
   table: z.string().optional(),
   moduleIdentifier: z.string().optional(),

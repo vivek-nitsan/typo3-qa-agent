@@ -100,6 +100,8 @@ final class DiscoverCommand extends Command
             $data['userPermissions'] = $this->discoverUserPermissions($username);
         }
 
+        // String fields must never be null (e.g. an extension without a title in composer.json / ext_emconf.php).
+        $data = $this->normalizeStrings($data);
         $output->writeln((string)json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
         return Command::SUCCESS;
     }
@@ -552,6 +554,33 @@ final class DiscoverCommand extends Command
     /**
      * @return array<int, array<string, mixed>>
      */
+    /**
+     * Replace null values of known string fields with an empty string (or a sensible fallback).
+     *
+     * @param mixed $value
+     * @return mixed
+     */
+    private function normalizeStrings($value, ?string $key = null)
+    {
+        static $stringKeys = [
+            'schemaVersion', 'discoveredAt', 'typo3Version', 'phpVersion', 'applicationContext',
+            'identifier', 'base', 'locale', 'title', 'ctype', 'label', 'group', 'description',
+            'listType', 'table', 'storage', 'name', 'type', 'renderType', 'foreignTable', 'allowed',
+            'value', 'sheet', 'labelAlt', 'hiddenField', 'deleteField', 'sortby', 'registrationType',
+            'key', 'composerName', 'version', 'parent', 'path', 'username',
+        ];
+        if (is_array($value)) {
+            foreach ($value as $k => $v) {
+                $value[$k] = $this->normalizeStrings($v, is_string($k) ? $k : $key);
+            }
+            return $value;
+        }
+        if ($value === null && $key !== null && in_array($key, $stringKeys, true)) {
+            return '';
+        }
+        return $value;
+    }
+
     private function discoverExtensions(): array
     {
         $result = [];
@@ -567,8 +596,8 @@ final class DiscoverCommand extends Command
                 $result[] = [
                     'key' => $key,
                     'composerName' => $composerName,
-                    'title' => $meta->getTitle(),
-                    'version' => $meta->getVersion(),
+                    'title' => (string)($meta->getTitle() ?? $key),
+                    'version' => (string)($meta->getVersion() ?? ''),
                     'isCore' => $meta->getPackageType() === 'typo3-cms-framework' || str_starts_with($composerName, 'typo3/cms-'),
                 ];
             }

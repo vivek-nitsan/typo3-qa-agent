@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { chromium } from "playwright";
 import { getAdapterForVersion } from "../adapters/index.js";
-import { assertWriteAllowed, isHostAllowed, QaConfig, redactSecrets } from "../config.js";
+import { assertWriteAllowed, isHostAllowed, QaConfig, redactSecrets, typo3CliCwd } from "../config.js";
 
 export type QaRole = "admin" | "editor";
 
@@ -142,6 +142,7 @@ export function callUserCommand(
     timeout: 120000,
     env: process.env,
     stdio: ["pipe", "pipe", "pipe"],
+    cwd: typo3CliCwd(),
   });
   const stdout = redactSecrets(proc.stdout ?? "", [password]);
   const stderr = redactSecrets(proc.stderr ?? "", [password]);

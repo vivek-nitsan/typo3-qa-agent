@@ -6,12 +6,15 @@ import { generateRunId, loadConfig } from "./config.js";
 import { detectPhpCoverageDriver, runCodeCheck } from "./code/check.js";
 import { runCompare } from "./compare/compare.js";
 import { runCleanup } from "./qa/cleanup.js";
-import { runDiscover } from "./qa/discover.js";
+import { describeDiscovery, runDiscover } from "./qa/discover.js";
+import { logDiscoveryWarnings, parseDiscoveryLenient } from "./qa/discovery-parse.js";
+import { installExtension } from "./install-extension.js";
+import { ddevProjectMissing, typo3CliCwd } from "./config.js";
 import { runPlan } from "./qa/plan.js";
 import { runQaSuite } from "./qa/run.js";
 import { applyEditorCredentials, ensureBackendUser, parseRole } from "./qa/user.js";
 import { writeHtmlReport } from "./report/html.js";
-import { DiscoverySchema, TestPlanSchema } from "./types.js";
+import { Discovery, parseTestPlan } from "./types.js";
 
 const program = new Command();
 
@@ -34,7 +37,7 @@ program
   .option("--cli <cmd>", "TYPO3 CLI command prefix (leave empty for UI-only cloud mode)")
   .option("--ui-fallback", "Force backend UI discovery & UI cleanup without companion extension")
   .option("--provider <mode>", "Optional AI provider override: rules | auto | grok | cursor")
-  .option("--plan <file>", "Use a pre-written TestPlan JSON (e.g. written by Cursor/Grok host agent)")
+  .option("--plan <file>", "Run a TestPlan JSON written by the host agent (see skills/typo3-qa/references/plan-schema.md)")
   .option("--run-id <id>", "Explicit run ID tag")
   .option("--dry-run", "Preview without writing to TYPO3")
   .option("--role <role>", "Backend role to test with: admin (QA_BE_*) | editor (QA_EDITOR_*)", "admin")
@@ -78,7 +81,7 @@ program
       forceUiFallback: Boolean(opts.uiFallback),
     });
     console.log(
-      `[1/4 discover] TYPO3 ${discovery.typo3Version} (${discovery.source ?? "cli"}) | ${discovery.contentElements.length} CEs, ${discovery.plugins.length} plugins, ${discovery.recordTables.length} record tables, ${discovery.modules.length} modules`,
+      `[1/4 discover] ${describeDiscovery(discovery)}`,
     );
 
     // 2. Plan
@@ -215,6 +218,19 @@ program
         : "(none — will use backend UI fallback)";
     const configuredCli = opts.cli !== undefined ? String(opts.cli) : (process.env.QA_TYPO3_CLI ?? "");
     console.log(`TYPO3 CLI:        ${configuredCli || detectedCli}`);
+    if (configuredCli) {
+      const cliCwd = (process.env.QA_PROJECT_DIR ?? "").trim();
+      console.log(`CLI working dir:  ${cliCwd || process.cwd()}${cliCwd ? " (QA_PROJECT_DIR)" : ""}`);
+      if (ddevProjectMissing(configuredCli)) {
+        console.log("DDEV project:     Not found here. DDEV commands fail with \"could not find a project\".");
+        console.log("                  Fix: set QA_PROJECT_DIR=/path/to/typo3-project in .env (the folder containing .ddev), or run qa-agent from that folder.");
+      }
+      try {
+        typo3CliCwd();
+      } catch (err) {
+        console.log(`QA_PROJECT_DIR:   ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
 
     const hasEnv = existsSync(resolve(".env"));
     if (!hasEnv && opts.fix && existsSync(resolve(".env.example"))) {
@@ -339,7 +355,7 @@ program
       forceUiFallback: Boolean(opts.uiFallback),
     });
     console.log(
-      `[discover] TYPO3 ${discovery.typo3Version} (${discovery.source ?? "cli"}) | ${discovery.contentElements.length} CEs, ${discovery.plugins.length} plugins, ${discovery.recordTables.length} record tables, ${discovery.modules.length} modules -> ${outFile}`,
+      `[discover] ${describeDiscovery(discovery)} -> ${outFile}`,
     );
   });
 
@@ -357,7 +373,7 @@ program
     const config = loadConfig({ ...(opts.provider ? { aiProvider: opts.provider } : {}) });
     const discovery = opts.fromFile
       ? undefined
-      : DiscoverySchema.parse(JSON.parse(readFileSync(resolve(opts.discover), "utf8")));
+      : ((): Discovery => { const r = parseDiscoveryLenient(JSON.parse(readFileSync(resolve(opts.discover), "utf8"))); logDiscoveryWarnings(r.warnings); return r.discovery; })();
     const outFile = resolve(opts.out);
     const plan = await runPlan({
       discovery,
@@ -389,9 +405,9 @@ program
       ...(opts.dryRun ? { dryRun: true } : {}),
       ...(opts.outDir ? { outputDir: opts.outDir } : {}),
     });
-    const plan = TestPlanSchema.parse(JSON.parse(readFileSync(resolve(opts.plan), "utf8")));
+    const plan = parseTestPlan(JSON.parse(readFileSync(resolve(opts.plan), "utf8")));
     const discovery = opts.discover
-      ? DiscoverySchema.parse(JSON.parse(readFileSync(resolve(opts.discover), "utf8")))
+      ? ((): Discovery => { const r = parseDiscoveryLenient(JSON.parse(readFileSync(resolve(opts.discover), "utf8"))); logDiscoveryWarnings(r.warnings); return r.discovery; })()
       : undefined;
 
     const result = await runQaSuite({
@@ -406,7 +422,9 @@ program
     const outBase = resolve(opts.outDir ?? config.outputDir, `qa-${result.runId}`);
     const htmlPath = writeHtmlReport(resolve(outBase, "results.json"), resolve(outBase, "report.html"));
     console.log(`[run] Run ${result.runId}: ${result.summary.passed}/${result.summary.total} passed, ${result.summary.failed} failed.`);
+    console.log(`Results: ${resolve(outBase, "results.json")}`);
     console.log(`Report: ${htmlPath}`);
+    if (result.manifestPath) console.log(`Cleanup: npx qa-agent cleanup --run-id ${result.runId} --manifest ${result.manifestPath}`);
     if (result.summary.failed > 0) process.exitCode = 1;
   });
 
@@ -445,7 +463,16 @@ program
     console.log(`[cleanup] ${res.details}`);
   });
 
+program
+  .command("install-extension <projectDir>")
+  .description("Copy the companion extension into <projectDir>/packages/qa_agent and install it (ddev composer require, extension:setup, cache:flush)")
+  .option("--copy-only", "Only copy the extension into packages/qa_agent")
+  .action((projectDir: string, opts) => {
+    installExtension({ projectDir, copyOnly: Boolean(opts.copyOnly) });
+  });
+
 program.parseAsync(process.argv).catch((err) => {
   console.error(`[qa-agent] Error: ${err instanceof Error ? err.message : String(err)}`);
   process.exit(1);
 });
+

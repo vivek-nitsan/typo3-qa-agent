@@ -1,3 +1,4 @@
+import { parseDiscoveryLenient } from "../qa/discovery-parse.js";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { chromium, Page } from "playwright";
@@ -9,7 +10,6 @@ import {
   CompareResult,
   CompareVerdictSchema,
   Discovery,
-  DiscoverySchema,
   InventoryDiff,
   PageCompare,
 } from "../types.js";
@@ -102,10 +102,10 @@ export async function runCompare(options: CompareOptions): Promise<CompareResult
   let inventoryDiff: InventoryDiff | undefined;
 
   if (options.baselineDiscoverFile) {
-    baselineDiscovery = DiscoverySchema.parse(JSON.parse(readFileSync(options.baselineDiscoverFile, "utf8")));
+    baselineDiscovery = parseDiscoveryLenient(JSON.parse(readFileSync(options.baselineDiscoverFile, "utf8"))).discovery;
   }
   if (options.candidateDiscoverFile) {
-    candidateDiscovery = DiscoverySchema.parse(JSON.parse(readFileSync(options.candidateDiscoverFile, "utf8")));
+    candidateDiscovery = parseDiscoveryLenient(JSON.parse(readFileSync(options.candidateDiscoverFile, "utf8"))).discovery;
   }
   if (baselineDiscovery && candidateDiscovery) {
     inventoryDiff = diffDiscoveries(baselineDiscovery, candidateDiscovery);
