@@ -29,7 +29,7 @@ function shellQuote(arg: string): string {
 export function phpPrefixFor(cli: string): string {
   const trimmed = cli.trim();
   if (!trimmed) return "";
-  const replaced = trimmed.replace(/(^|\s)(\S*\/)?typo3(["']?)\s*$/, (_m, lead: string, _p, q: string) => (/php$/.test(lead.trim()) ? lead : lead + "php") + q).replace(/\s+$/, "");
+  const replaced = trimmed.replace(/(^|\s)(?:php\s+)?(?:\S*\/)?typo3(["']?)\s*$/, (_m, lead: string, q: string) => lead + "php" + q).replace(/\s+$/, "");
   if (replaced !== trimmed) return replaced;
   if (/\bphp\b/.test(trimmed)) return trimmed;
   return trimmed + " php";

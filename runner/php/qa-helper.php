@@ -1646,6 +1646,10 @@ final class PageAvailability
 
     private function coreWizardItems(int $pid): array
     {
+        if (class_exists(\TYPO3\CMS\Core\Localization\LanguageServiceFactory::class)) {
+            $languageFactory = GeneralUtility::makeInstance(\TYPO3\CMS\Core\Localization\LanguageServiceFactory::class);
+            $GLOBALS['LANG'] = $languageFactory->createFromUserPreferences($GLOBALS['BE_USER'] ?? null);
+        }
         $controller = GeneralUtility::makeInstance(NewContentElementController::class);
         foreach (['id' => $pid, 'uid_pid' => $pid, 'pageInfo' => ['uid' => $pid, 'doktype' => 1], 'colPos' => 0] as $name => $value) {
             $property = new ReflectionProperty(NewContentElementController::class, $name);
@@ -1962,6 +1966,224 @@ function qaHelperParseArgs(array $argv): array
     return [$command, $options];
 }
 
+function qaHelperSnapshot(): void
+{
+    $gu = \TYPO3\CMS\Core\Utility\GeneralUtility::class;
+    $pool = $gu::makeInstance(\TYPO3\CMS\Core\Database\ConnectionPool::class);
+    $out = ['ok' => true, 'typo3Version' => (new \TYPO3\CMS\Core\Information\Typo3Version())->getVersion()];
+    $count = function (string $table, string $where = '') use ($pool): ?int {
+        try {
+            $qb = $pool->getQueryBuilderForTable($table);
+            $qb->getRestrictions()->removeAll();
+            if ($qb->getConnection()->createSchemaManager()->tablesExist([$table]) === false) return null;
+            $sql = 'SELECT COUNT(*) FROM ' . $qb->getConnection()->quoteIdentifier($table);
+            $cols = array_keys($qb->getConnection()->createSchemaManager()->listTableColumns($table));
+            if (in_array('deleted', $cols, true)) $sql .= ' WHERE deleted = 0';
+            if ($where !== '') $sql .= (str_contains($sql, ' WHERE ') ? ' AND ' : ' WHERE ') . $where;
+            return (int)$qb->getConnection()->fetchOne($sql);
+        } catch (\Throwable $e) {
+            return null;
+        }
+    };
+    $rows = function (string $table, string $sql) use ($pool): array {
+        try {
+            $conn = $pool->getConnectionForTable($table);
+            return $conn->fetchAllAssociative($sql);
+        } catch (\Throwable $e) {
+            return [];
+        }
+    };
+    $columns = function (string $table) use ($pool): array {
+        try {
+            return array_keys($pool->getConnectionForTable($table)->createSchemaManager()->listTableColumns($table));
+        } catch (\Throwable $e) {
+            return [];
+        }
+    };
+
+    // Extensions
+    $extensions = [];
+    try {
+        $pm = $gu::makeInstance(\TYPO3\CMS\Core\Package\PackageManager::class);
+        foreach ($pm->getActivePackages() as $pkg) {
+            $version = '';
+            try {
+                $meta = $pkg->getPackageMetaData();
+                $version = (string)$meta->getVersion();
+            } catch (\Throwable $e) {
+            }
+            if ($version === '' && is_file($pkg->getPackagePath() . 'ext_emconf.php')) {
+                $EM_CONF = [];
+                $_EXTKEY = $pkg->getPackageKey();
+                include $pkg->getPackagePath() . 'ext_emconf.php';
+                $version = (string)($EM_CONF[$_EXTKEY]['version'] ?? '');
+            }
+            $extensions[$pkg->getPackageKey()] = $version;
+        }
+    } catch (\Throwable $e) {
+    }
+    ksort($extensions);
+    $out['extensions'] = $extensions;
+
+    // Sites
+    $sites = [];
+    try {
+        foreach ($gu::makeInstance(\TYPO3\CMS\Core\Site\SiteFinder::class)->getAllSites() as $site) {
+            $langs = [];
+            foreach ($site->getAllLanguages() as $lang) {
+                $langs[] = ['id' => $lang->getLanguageId(), 'title' => $lang->getTitle(), 'locale' => method_exists($lang, 'getLocale') ? (string)$lang->getLocale() : (string)$lang->getTypo3Language()];
+            }
+            $cfg = $site->getConfiguration();
+            $routes = [];
+            foreach (($cfg['routeEnhancers'] ?? []) as $name => $enh) {
+                $routes[] = $name . ':' . (string)($enh['type'] ?? '');
+            }
+            sort($routes);
+            $sites[$site->getIdentifier()] = ['rootPageId' => $site->getRootPageId(), 'base' => (string)$site->getBase(), 'languages' => $langs, 'routes' => $routes];
+        }
+    } catch (\Throwable $e) {
+    }
+    $out['sites'] = $sites;
+
+    // CTypes and plugins
+    $ctypes = [];
+    $plugins = [];
+    foreach (($GLOBALS['TCA']['tt_content']['columns']['CType']['config']['items'] ?? []) as $item) {
+        $value = is_array($item) ? (string)($item['value'] ?? $item[1] ?? '') : '';
+        $label = is_array($item) ? (string)($item['label'] ?? $item[0] ?? '') : '';
+        if ($value === '' || $value === '--div--') continue;
+        $ctypes[$value] = $label;
+    }
+    foreach (($GLOBALS['TCA']['tt_content']['columns']['list_type']['config']['items'] ?? []) as $item) {
+        $value = is_array($item) ? (string)($item['value'] ?? $item[1] ?? '') : '';
+        $label = is_array($item) ? (string)($item['label'] ?? $item[0] ?? '') : '';
+        if ($value === '' || $value === '--div--') continue;
+        $plugins[$value] = $label;
+    }
+    ksort($ctypes);
+    ksort($plugins);
+    $out['ctypes'] = $ctypes;
+    $out['plugins'] = $plugins;
+
+    // Record tables and counts
+    $tables = [];
+    foreach ($GLOBALS['TCA'] as $table => $tca) {
+        if (in_array($table, ['be_users', 'be_groups', 'be_sessions', 'sys_log', 'sys_history', 'sys_refindex', 'sys_lockedrecords'], true)) continue;
+        $n = $count($table);
+        if ($n !== null) $tables[$table] = $n;
+    }
+    ksort($tables);
+    $out['tables'] = $tables;
+
+    // Pages
+    $out['pages'] = [
+        'total' => $count('pages'),
+        'hidden' => $count('pages', 'hidden = 1'),
+        'doktypes' => [],
+    ];
+    foreach ($rows('pages', 'SELECT doktype, COUNT(*) AS n FROM pages WHERE deleted = 0 GROUP BY doktype') as $r) {
+        $out['pages']['doktypes'][(string)$r['doktype']] = (int)$r['n'];
+    }
+
+    // Backend groups
+    $groups = [];
+    $gcols = $columns('be_groups');
+    foreach ($rows('be_groups', 'SELECT * FROM be_groups WHERE deleted = 0') as $g) {
+        $pick = function (string $c) use ($g, $gcols): string {
+            return in_array($c, $gcols, true) ? trim((string)($g[$c] ?? '')) : '';
+        };
+        $norm = function (string $s): array {
+            $a = array_values(array_filter(array_map('trim', explode(',', $s)), fn($x) => $x !== ''));
+            sort($a);
+            return $a;
+        };
+        $groups[(string)$g['title']] = [
+            'tables_select' => $norm($pick('tables_select')),
+            'tables_modify' => $norm($pick('tables_modify')),
+            'non_exclude_fields' => $norm($pick('non_exclude_fields')),
+            'explicit_allowdeny' => $norm($pick('explicit_allowdeny')),
+            'allowed_modules' => $norm($pick('groupMods')),
+            'db_mounts' => $norm($pick('db_mountpoints')),
+            'file_mounts' => $norm($pick('file_mountpoints')),
+            'pagetypes_select' => $norm($pick('pagetypes_select')),
+        ];
+    }
+    ksort($groups);
+    $out['groups'] = $groups;
+
+    // TSconfig
+    $normTs = function (string $s): array {
+        $lines = [];
+        foreach (preg_split('/\r?\n/', $s) as $line) {
+            $line = trim($line);
+            if ($line === '' || str_starts_with($line, '#')) continue;
+            $lines[] = preg_replace('/\s+/', ' ', $line);
+        }
+        sort($lines);
+        return $lines;
+    };
+    $pageTs = [];
+    foreach ($rows('pages', 'SELECT uid, TSconfig FROM pages WHERE deleted = 0 AND TSconfig IS NOT NULL AND TSconfig <> \'\'') as $r) {
+        $pageTs[(string)$r['uid']] = $normTs((string)$r['TSconfig']);
+    }
+    $userTs = [];
+    if (in_array('TSconfig', $gcols, true)) {
+        foreach ($rows('be_groups', 'SELECT title, TSconfig FROM be_groups WHERE deleted = 0 AND TSconfig IS NOT NULL AND TSconfig <> \'\'') as $r) {
+            $userTs['group:' . $r['title']] = $normTs((string)$r['TSconfig']);
+        }
+    }
+    if (in_array('TSconfig', $columns('be_users'), true)) {
+        foreach ($rows('be_users', 'SELECT username, TSconfig FROM be_users WHERE deleted = 0 AND TSconfig IS NOT NULL AND TSconfig <> \'\'') as $r) {
+            $userTs['user:' . $r['username']] = $normTs((string)$r['TSconfig']);
+        }
+    }
+    $out['pageTsconfig'] = $pageTs;
+    $out['userTsconfig'] = $userTs;
+
+    // TypoScript templates
+    $ts = [];
+    if (in_array('config', $columns('sys_template'))) {
+        foreach ($rows('sys_template', 'SELECT uid, pid, title, root, config, constants FROM sys_template WHERE deleted = 0') as $r) {
+            $ts[(string)$r['pid'] . ':' . (string)$r['title']] = ['root' => (int)$r['root'], 'setup' => $normTs((string)$r['config']), 'constants' => $normTs((string)$r['constants'])];
+        }
+    }
+    $out['typoscript'] = $ts;
+
+    // Grid / container data
+    $cc = $columns('tt_content');
+    $grid = ['installed' => isset($extensions['gridelements']) || in_array('tx_gridelements_container', $cc, true), 'grids' => 0, 'children' => [], 'pages' => []];
+    if (in_array('tx_gridelements_container', $cc, true)) {
+        $grid['grids'] = (int)$count('tt_content', "CType = 'gridelements_pi1'");
+        foreach ($rows('tt_content', 'SELECT uid, pid, colPos, tx_gridelements_container AS parent, tx_gridelements_columns AS col FROM tt_content WHERE deleted = 0 AND tx_gridelements_container > 0') as $r) {
+            $grid['children'][] = ['uid' => (int)$r['uid'], 'pid' => (int)$r['pid'], 'parent' => (int)$r['parent'], 'col' => (int)$r['col']];
+        }
+        foreach ($rows('tt_content', "SELECT DISTINCT pid FROM tt_content WHERE deleted = 0 AND hidden = 0 AND (CType = 'gridelements_pi1' OR tx_gridelements_container > 0)") as $r) {
+            $grid['pages'][] = (int)$r['pid'];
+        }
+        $grid['parents'] = array_map('intval', array_column($rows('tt_content', "SELECT uid FROM tt_content WHERE deleted = 0 AND CType = 'gridelements_pi1'"), 'uid'));
+    }
+    $container = ['installed' => isset($extensions['container']) || in_array('tx_container_parent', $cc, true), 'containers' => 0, 'children' => [], 'pages' => [], 'parents' => []];
+    if (in_array('tx_container_parent', $cc, true)) {
+        $containerCtypes = [];
+        foreach (array_keys($ctypes) as $ct) {
+            if (isset($GLOBALS['TCA']['tt_content']['containerConfiguration'][$ct]) || str_contains($ct, 'container')) $containerCtypes[] = $ct;
+        }
+        $in = $containerCtypes ? "'" . implode("','", array_map('addslashes', $containerCtypes)) . "'" : "''";
+        $container['ctypes'] = $containerCtypes;
+        $container['containers'] = (int)$count('tt_content', 'CType IN (' . $in . ')');
+        foreach ($rows('tt_content', 'SELECT uid, pid, colPos, tx_container_parent AS parent FROM tt_content WHERE deleted = 0 AND tx_container_parent > 0') as $r) {
+            $container['children'][] = ['uid' => (int)$r['uid'], 'pid' => (int)$r['pid'], 'parent' => (int)$r['parent'], 'col' => (int)$r['colPos']];
+        }
+        foreach ($rows('tt_content', 'SELECT DISTINCT pid FROM tt_content WHERE deleted = 0 AND hidden = 0 AND (CType IN (' . $in . ') OR tx_container_parent > 0)') as $r) {
+            $container['pages'][] = (int)$r['pid'];
+        }
+        $container['parents'] = array_map('intval', array_column($rows('tt_content', 'SELECT uid FROM tt_content WHERE deleted = 0 AND CType IN (' . $in . ')'), 'uid'));
+    }
+    $out['grid'] = $grid;
+    $out['container'] = $container;
+    echo json_encode($out, JSON_UNESCAPED_SLASHES), "\n";
+}
+
 function qaHelperRemoveUsers(array $options): void
 {
     $context = (string)\TYPO3\CMS\Core\Core\Environment::getContext();
@@ -1998,12 +2220,16 @@ function qaHelperRemoveUsers(array $options): void
 }
 
 [$qaCommand, $qaOptions] = qaHelperParseArgs($argv);
-if (!in_array($qaCommand, ['discover', 'fixture', 'cleanup', 'user', 'ping', 'remove-users'], true)) {
+if (!in_array($qaCommand, ['discover', 'fixture', 'cleanup', 'user', 'ping', 'remove-users', 'snapshot'], true)) {
     qaHelperFail('Unknown helper command "' . $qaCommand . '". Use discover, fixture, cleanup, user or ping.');
 }
 qaHelperBootstrap();
 if ($qaCommand === 'remove-users') {
     qaHelperRemoveUsers($qaOptions);
+    exit(0);
+}
+if ($qaCommand === 'snapshot') {
+    qaHelperSnapshot();
     exit(0);
 }
 if ($qaCommand === 'ping') {

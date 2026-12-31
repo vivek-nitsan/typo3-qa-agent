@@ -121,6 +121,10 @@ final class PageAvailability
 
     private function coreWizardItems(int $pid): array
     {
+        if (class_exists(\TYPO3\CMS\Core\Localization\LanguageServiceFactory::class)) {
+            $languageFactory = GeneralUtility::makeInstance(\TYPO3\CMS\Core\Localization\LanguageServiceFactory::class);
+            $GLOBALS['LANG'] = $languageFactory->createFromUserPreferences($GLOBALS['BE_USER'] ?? null);
+        }
         $controller = GeneralUtility::makeInstance(NewContentElementController::class);
         foreach (['id' => $pid, 'uid_pid' => $pid, 'pageInfo' => ['uid' => $pid, 'doktype' => 1], 'colPos' => 0] as $name => $value) {
             $property = new ReflectionProperty(NewContentElementController::class, $name);

@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.1.1
+
+- Start the dashboard as a standalone app with `npm start`; first run opens Projects with automatic project detection. Fixed language setup for the new-content wizard, hidden coverage output for single-item tests, and fixed the dashboard header overlapping content.
+
+## 2.1.0
+
+- Local QA dashboard: `qa-agent ui` / `qa.sh ui`. Projects, settings, run with checklist, live progress, reports, discovery.
+- Dashboard settings: max test cases, and "keep QA user between runs" (default off).
+- Case-limit warning is also shown in the dashboard progress and report view.
+- Compare adds a read-only backend comparison (extensions, sites, content types, plugins, tables and counts, pages, backend groups, TSconfig, TypoScript) and a grid-to-container check. Set `QA_OLD_PROJECT_DIR` and `QA_NEW_PROJECT_DIR`.
+- `qa.sh retest` creates the QA user again when it was removed after the previous run.
+- Fixed the PHP helper on classic installs whose CLI is `php typo3/sysext/core/bin/typo3`.
+
 ## 2.0.0
 
 - No extension is installed into the TYPO3 project. A standalone PHP helper (`runner/php/qa-helper.php`) does discovery, fixtures, cleanup and QA users on Composer and classic installs.

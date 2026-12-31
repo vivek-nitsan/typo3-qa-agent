@@ -44,6 +44,9 @@ Other requests:
 - Code quality, only when asked: `scripts/qa.sh code packages/<ext>`.
 - Setup check: `scripts/qa.sh doctor`.
 
+- If the user says "open QA dashboard", run `scripts/qa.sh ui` and give them the printed link.
+- Upgrade or staging vs live compare also compares the backend when `QA_OLD_PROJECT_DIR` and `QA_NEW_PROJECT_DIR` are set.
+
 ## Ask the user only when needed
 
 - If `qa.sh` prints `SETUP_REQUIRED` (exit 4), or the user asks for setup, staging vs live, or an upgrade test, run `scripts/qa.sh setup`. Values given in chat can be passed as flags (`scripts/qa.sh setup --non-interactive ...`); ask short follow-up questions for anything missing.

@@ -1,3 +1,4 @@
+import type { BackendComparison } from "../compare/backend.js";
 import { coverageBannerHtml, type Coverage } from "../coverage.js";
 import { existsSync as covExists, readFileSync as covRead } from "node:fs";
 import { dirname as covDir, join as covJoin } from "node:path";
@@ -386,6 +387,7 @@ export function renderCompareHtmlReport(result: CompareResult): string {
 
   <div class="verdict-banner ${bannerCls}">
     <div>
+${backendSectionHtml((result as unknown as { backend?: BackendComparison }).backend)}
       <div style="font-size:12px;text-transform:uppercase;font-weight:700;letter-spacing:0.06em">Final Verdict</div>
       <div style="font-size:24px;font-weight:800;text-transform:capitalize">${esc(result.verdict.verdict)}</div>
       <div style="margin-top:4px;font-size:14px">${esc(result.verdict.summary)}</div>
@@ -429,4 +431,12 @@ function loadCoverage(resultsPath: string): Coverage | undefined {
   } catch {
     return undefined;
   }
+}
+
+function backendSectionHtml(b: BackendComparison | undefined): string {
+  if (!b) return "";
+  if (!b.available) return `<h2>Backend comparison</h2><p>${esc(b.note ?? "Not available")}</p>`;
+  const color: Record<string, string> = { high: "#c0262d", medium: "#b45309", low: "#555", info: "#16803c" };
+  const rows = b.differences.map((d) => `<tr><td>${esc(d.area)}</td><td style="color:${color[d.severity]};font-weight:600">${esc(d.severity)}</td><td>${esc(d.message)}</td></tr>`).join("");
+  return `<h2>Backend comparison (read-only)</h2><p>TYPO3 ${esc(b.baselineVersion)} vs ${esc(b.candidateVersion)}</p><table><thead><tr><th>Area</th><th>Severity</th><th>Difference</th></tr></thead><tbody>${rows || '<tr><td colspan="3">No backend differences.</td></tr>'}</tbody></table>`;
 }

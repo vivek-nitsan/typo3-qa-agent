@@ -20,7 +20,7 @@ if [ -z "$SUB" ] || [ "$SUB" = "--help" ] || [ "$SUB" = "-h" ] || [ "$SUB" = "he
   cat >&2 <<'EOF'
 Usage: qa.sh [--yes] <command> [options]
 
-Commands: setup, doctor, discover, plan, run, test, compare, code, cleanup, report, update
+Commands: setup, ui, doctor, discover, plan, run, test, compare, code, cleanup, report, update
 Run this from inside a TYPO3 project. The first run installs the runner into
 ~/.typo3-qa-agent (or reuses QA_AGENT_HOME) and configures the current project.
 EOF
@@ -264,6 +264,13 @@ if [ ! -f "$AGENT_HOME/node_modules/tsx/dist/cli.mjs" ]; then
   }
 fi
 
+if [ "$SUB" = "ui" ]; then
+  cd "$PROJECT"
+  shift
+  run_agent ui --project "$PROJECT" "$@"
+  exit $?
+fi
+
 if [ "$SUB" = "setup" ]; then
   cd "$PROJECT"
   shift
@@ -275,7 +282,7 @@ fi
 # 4. QA backend user
 # ---------------------------------------------------------------------------
 case "$SUB" in
-  doctor|discover|test|run|cleanup)
+  doctor|discover|test|run|cleanup|retest)
     if [ "$SUB" != "doctor" ] || [ -n "$(env_get QA_BASE_URL)" ]; then
       DOC_LOG="$(mktemp)"
       set +e
