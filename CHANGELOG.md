@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.2
+
+- Local https sites (DDEV/mkcert, e.g. *.ddev.site) now work in Test connection and compare: the local mkcert CA is trusted automatically, and local hosts accept dev certificates.
+
 ## 2.1.1
 
 - Start the dashboard as a standalone app with `npm start`; first run opens Projects with automatic project detection. Fixed language setup for the new-content wizard, hidden coverage output for single-item tests, and fixed the dashboard header overlapping content.

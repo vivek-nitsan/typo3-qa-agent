@@ -1,5 +1,6 @@
 import { helperAvailable } from "../php-helper.js";
 import { spawnSync } from "node:child_process";
+import { request as httpsRequest } from "node:https";
 import { existsSync } from "node:fs";
 import { chromium } from "playwright";
 import { getAdapterForVersion } from "../adapters/index.js";
@@ -23,7 +24,41 @@ function authHeader(user: string, password: string): Record<string, string> {
   return { Authorization: "Basic " + Buffer.from(`${user}:${password}`).toString("base64") };
 }
 
+function isLocalHost(url: string): boolean {
+  try {
+    const h = new URL(url).hostname;
+    return h === "localhost" || h === "127.0.0.1" || h === "::1" || h.endsWith(".ddev.site") || h.endsWith(".local") || h.endsWith(".test") || h.endsWith(".localhost");
+  } catch {
+    return false;
+  }
+}
+
+/** Local dev certificates (mkcert/DDEV) are often not in Node's trust store; accept them for local hosts only. */
+function localStatus(url: string, headers: Record<string, string>): Promise<number> {
+  return new Promise((resolveStatus, reject) => {
+    const req = httpsRequest(url, { method: "GET", headers, rejectUnauthorized: false, timeout: 15000 }, (res) => {
+      res.resume();
+      resolveStatus(res.statusCode ?? 0);
+    });
+    req.on("timeout", () => req.destroy(new Error("timeout")));
+    req.on("error", reject);
+    req.end();
+  });
+}
+
 async function checkUrl(t: SiteTarget): Promise<CheckResult> {
+  if (t.url.startsWith("https:") && isLocalHost(t.url)) {
+    try {
+      const status = await localStatus(t.url, authHeader(t.httpUser, t.httpPassword));
+      if (status === 401) {
+        return { item: t.label, ok: false, detail: t.httpUser ? "Basic auth rejected (401). Check the username and password." : "This site needs HTTP basic auth (401). Add the basic auth username and password." };
+      }
+      if (status >= 500) return { item: t.label, ok: false, detail: `Server error HTTP ${status}` };
+      return { item: t.label, ok: true, detail: `Reachable (HTTP ${status})` };
+    } catch (err) {
+      return { item: t.label, ok: false, detail: `Cannot reach ${t.url} (${err instanceof Error ? err.message : String(err)})` };
+    }
+  }
   try {
     const res = await fetch(t.url, {
       redirect: "manual",
