@@ -57,20 +57,31 @@ export async function buildTestPlan(
   config: QaConfig,
   options: { maxCases?: number; wholeTesting?: boolean } = {},
 ): Promise<TestPlan> {
-  const resolved = resolveAiProvider(config);
-
-  if (resolved.kind === "grok") {
-    return generateTestPlanWithGrok(discovery, instruction, {
-      apiKey: config.aiApiKey,
-      baseUrl: config.aiBaseUrl,
-      model: config.aiModel,
-    });
+  let resolved: ResolvedProvider;
+  try {
+    resolved = resolveAiProvider(config);
+  } catch (err) {
+    console.warn("[plan] AI provider unavailable (" + (err instanceof Error ? err.message : String(err)) + "). Falling back to built-in rules.");
+    return generateTestPlanWithRules(discovery, instruction, options);
   }
 
-  if (resolved.kind === "cursor") {
-    return generateTestPlanWithCursorCli(discovery, instruction, {
-      bin: config.cursorCliBin,
-    });
+  try {
+    if (resolved.kind === "grok") {
+      return await generateTestPlanWithGrok(discovery, instruction, {
+        apiKey: config.aiApiKey,
+        baseUrl: config.aiBaseUrl,
+        model: config.aiModel,
+      });
+    }
+
+    if (resolved.kind === "cursor") {
+      return generateTestPlanWithCursorCli(discovery, instruction, {
+        bin: config.cursorCliBin,
+        apiKey: config.cursorApiKey,
+      });
+    }
+  } catch (err) {
+    console.warn("[plan] " + resolved.displayName + " failed (" + (err instanceof Error ? err.message : String(err)) + "). Falling back to built-in rules.");
   }
 
   return generateTestPlanWithRules(discovery, instruction, options);
@@ -98,7 +109,7 @@ export async function buildCompareVerdict(
   }
 
   if (resolved.kind === "cursor") {
-    const verdict = classifyCompareWithCursorCli(input, { bin: config.cursorCliBin });
+    const verdict = classifyCompareWithCursorCli(input, { bin: config.cursorCliBin, apiKey: config.cursorApiKey });
     return { verdict, providerLabel: resolved.displayName };
   }
 

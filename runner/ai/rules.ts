@@ -1,4 +1,4 @@
-import { caseOrigin, contentElementsOnly, itemId, matchesFilter, parseInstructionFilter, type Scope, type Selection } from "./selection.js";
+import { caseOrigin, contentElementsOnly, itemId, matchesFilter, parseInstructionFilter, selectionEntries, type Scope, type Selection } from "./selection.js";
 import {
   CompareVerdict,
   ContentElementDef,
@@ -67,6 +67,12 @@ function buildPositiveFields(ce: ContentElementDef, suffix: string): Record<stri
     }
   }
   if (!fields.header) fields.header = `QA ${ce.ctype} ${suffix}`;
+  for (const f of ce.fields) {
+    if (!f.required || f.name in fields) continue;
+    if (f.foreignTable || f.type === "inline" || f.type === "file" || f.type === "group") continue;
+    const val = sampleForNamedField(f, suffix);
+    if (val !== undefined) fields[f.name] = val;
+  }
   if (ce.ctype === "bullets" && !fields.bodytext) {
     fields.bodytext = `First QA bullet ${suffix}\nSecond QA bullet ${suffix}`;
   }
@@ -113,18 +119,119 @@ function buildRecordFields(table: RecordTableDef, suffix: string): Record<string
   return fields;
 }
 
+function sampleForNamedField(field: FieldDef, suffix: string): string | number | boolean | undefined {
+  if (/e-?mail/i.test(field.name) || field.type === "email") {
+    return `qa-${suffix.replace(/[^a-z0-9]/gi, "").toLowerCase() || "dce"}@example.local`;
+  }
+  return sampleValueForField(field, "positive", suffix);
+}
+
 function buildFlexFormValues(plugin: PluginDef, suffix: string): Record<string, string | number | boolean> {
   const values: Record<string, string | number | boolean> = {};
-  for (const field of plugin.flexFormFields.slice(0, 4)) {
+  const fill = (field: FieldDef) => {
+    if (field.name in values) return;
+    if (field.foreignTable || field.type === "inline" || field.type === "file" || field.type === "group" || field.type === "category") return;
     if (field.type === "select" && field.items.length > 0) {
       const chosen = field.items.find((i) => i.value !== "") ?? field.items[0];
       values[field.name] = chosen.value;
-    } else if (field.type === "input" || field.type === "number") {
-      const val = sampleValueForField(field, "positive", suffix);
+    } else if (field.type === "input" || field.type === "number" || field.type === "text" || field.type === "email") {
+      const val = sampleForNamedField(field, suffix);
       if (val !== undefined) values[field.name] = val;
     }
+  };
+  for (const field of plugin.flexFormFields) {
+    if (field.required) fill(field);
+  }
+  let extras = 0;
+  for (const field of plugin.flexFormFields) {
+    if (field.required || extras >= 4) continue;
+    const before = Object.keys(values).length;
+    fill(field);
+    if (Object.keys(values).length > before) extras++;
   }
   return values;
+}
+
+function containsKey(instruction: string, name: string): boolean {
+  const lower = instruction.toLowerCase();
+  const n = name.toLowerCase();
+  if (!n) return false;
+  let from = 0;
+  while (from <= lower.length) {
+    const i = lower.indexOf(n, from);
+    if (i < 0) return false;
+    const before = i > 0 ? lower[i - 1] : "";
+    const after = lower[i + n.length] ?? "";
+    const word = (c: string) => /[a-z0-9_]/i.test(c);
+    if (!word(before) && !word(after)) return true;
+    from = i + 1;
+  }
+  return false;
+}
+
+/** Exact CType / list_type / identifier / table keys named in the instruction. Longer keys win. */
+export function namedExactItems(discovery: Discovery, instruction: string): { scope: Scope; id: string }[] {
+  const hits: { scope: Scope; id: string; len: number }[] = [];
+  const seen = new Set<string>();
+  const add = (scope: Scope, id: string) => {
+    const key = scope + ":" + id;
+    if (!id || seen.has(key) || !containsKey(instruction, id)) return;
+    seen.add(key);
+    hits.push({ scope, id, len: id.length });
+  };
+  for (const p of discovery.plugins) {
+    add("plugins", p.identifier);
+    if (p.listType) add("plugins", p.listType);
+    if (p.ctype && p.ctype !== "list") add("plugins", p.ctype);
+  }
+  for (const c of discovery.contentElements) {
+    if (discovery.plugins.some((p) => p.ctype === c.ctype || p.identifier === c.ctype)) continue;
+    add("content_elements", c.ctype);
+  }
+  for (const t of discovery.recordTables) add("records", t.table);
+  hits.sort((a, b) => b.len - a.len);
+  const taken = new Set<string>();
+  const out: { scope: Scope; id: string }[] = [];
+  for (const hit of hits) {
+    if ([...taken].some((k) => k.includes(hit.id) && k !== hit.id)) continue;
+    taken.add(hit.id);
+    const plugin = hit.scope === "plugins"
+      ? discovery.plugins.find((p) => p.identifier === hit.id || p.listType === hit.id || p.ctype === hit.id)
+      : undefined;
+    out.push({ scope: hit.scope, id: plugin ? plugin.identifier : hit.id });
+  }
+  const uniq: { scope: Scope; id: string }[] = [];
+  for (const e of out) {
+    if (!uniq.some((x) => x.scope === e.scope && x.id === e.id)) uniq.push(e);
+  }
+  return uniq;
+}
+
+/** Label / spaced-name matches after exact keys miss. */
+export function namedFuzzyItems(discovery: Discovery, instruction: string): { scope: Scope; id: string }[] {
+  const hits: { scope: Scope; id: string }[] = [];
+  const consider = (scope: Scope, id: string, label: string) => {
+    if (!id) return;
+    const spaced = id.replace(/[_-]+/g, " ");
+    if ((label && label.length >= 4 && containsKey(instruction, label)) || (spaced !== id && containsKey(instruction, spaced))) {
+      if (!hits.some((h) => h.scope === scope && h.id === id)) hits.push({ scope, id });
+    }
+  };
+  for (const p of discovery.plugins) consider("plugins", p.identifier, p.label);
+  for (const c of discovery.contentElements) {
+    if (discovery.plugins.some((p) => p.ctype === c.ctype || p.identifier === c.ctype)) continue;
+    consider("content_elements", c.ctype, c.label);
+  }
+  for (const t of discovery.recordTables) consider("records", t.table, t.title);
+  return hits;
+}
+
+function wizardGroupFor(discovery: Discovery, ctype: string, fallback: string): string {
+  return discovery.contentElements.find((c) => c.ctype === ctype)?.group || fallback;
+}
+
+function expectedFrontendFor(ctype: string, header: string): string[] {
+  return ctype.startsWith("dce_") ? [] : [header];
 }
 
 export function isWholeTestingInstruction(instruction: string): boolean {
@@ -266,7 +373,7 @@ function generateBasePlan(
     }
     const suffix = `${ce.ctype}-${idx}`;
     const fields = buildPositiveFields(ce, suffix);
-    const expectedText = ce.ctype === "html" ? [`QA HTML Block ${suffix}`] : [String(fields.header)];
+    const expectedText = ce.ctype.startsWith("dce_") ? [] : ce.ctype === "html" ? [`QA HTML Block ${suffix}`] : [String(fields.header)];
     if (typeof fields.bodytext === "string" && ce.ctype !== "html" && ce.ctype !== "table") {
       expectedText.push(fields.bodytext.split("\n")[0].slice(0, 40));
     }
@@ -329,13 +436,13 @@ function generateBasePlan(
         targetType: "plugin",
         ctype: plugin.ctype,
         listType: plugin.listType ?? null,
-        wizardGroup: plugin.identifier.startsWith("news_") ? "news" : "plugins",
-        description: `Create plugin ${plugin.identifier}, configure FlexForm (${plugin.flexFormFields.length} fields), save, and verify frontend.`,
-        fields: { header: headerVal },
-        flexFormFields: buildFlexFormValues(plugin, suffix),
-        actions: ["create", "verify_frontend"],
-        expectSaveSuccess: true,
-        expectedFrontendText: [headerVal],
+        wizardGroup: wizardGroupFor(discovery, plugin.ctype, plugin.identifier.startsWith("news_") ? "news" : "plugins"),
+      description: `Create plugin ${plugin.identifier}, configure FlexForm (${plugin.flexFormFields.length} fields), save, and verify frontend.`,
+      fields: { header: headerVal },
+      flexFormFields: buildFlexFormValues(plugin, suffix),
+      actions: ["create", "verify_frontend"],
+      expectSaveSuccess: true,
+      expectedFrontendText: expectedFrontendFor(plugin.ctype, headerVal),
       });
     }
   }
@@ -451,7 +558,7 @@ function planItems(
   wholeTesting = false,
 ): TestPlan {
   const envCap = Number(process.env.QA_MAX_CASES);
-  const limit = options.maxCases ?? (Number.isFinite(envCap) && envCap > 0 ? Math.floor(envCap) : 40);
+  const limit = options.maxCases ?? (Number.isFinite(envCap) && envCap > 0 ? Math.floor(envCap) : Math.max(40, entries.length));
   const cases: TestCase[] = [];
   let template: TestPlan | undefined;
   const warn = console.warn;
@@ -478,10 +585,19 @@ function planItems(
 
 export function generateTestPlanWithRules(discovery: Discovery, instruction: string, options: PlanOptions2 = {}): TestPlan {
   if (options.selection) {
-    const { scope, items } = options.selection;
-    return planItems(discovery, instruction, [...new Set(items)].map((id) => ({ scope, id })), options);
+    return planItems(discovery, instruction, selectionEntries(options.selection), options);
   }
   const whole = Boolean(options.wholeTesting) || isWholeTestingInstruction(instruction);
+  if (!whole) {
+    const named = namedExactItems(discovery, instruction);
+    if (named.length > 0) {
+      return planItems(discovery, instruction, named, { ...options, maxCases: options.maxCases ?? named.length });
+    }
+    const fuzzy = namedFuzzyItems(discovery, instruction);
+    if (fuzzy.length > 0) {
+      return planItems(discovery, instruction, fuzzy, { ...options, maxCases: options.maxCases ?? fuzzy.length });
+    }
+  }
   const filter = whole ? undefined : parseInstructionFilter(discovery, instruction);
   if (filter) {
     const entries: { scope: Scope; id: string }[] = [];

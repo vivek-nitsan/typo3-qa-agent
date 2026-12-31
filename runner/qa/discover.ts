@@ -1,8 +1,8 @@
 import { runPhpHelperOrThrow } from "../php-helper.js";
 import { newQaContext } from "../http-auth.js";
 import { execSync } from "node:child_process";
-import { writeFileSync, mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { chromium, Frame, Page } from "playwright";
 import { getAdapterForVersion } from "../adapters/index.js";
 import { QaConfig, typo3CliCwd } from "../config.js";
@@ -38,7 +38,7 @@ export function explainCliFailure(message: string, cliPrefix: string): string {
     hints.push('DDEV could not find a project in the current directory. Run qa-agent from the DDEV project folder, or set QA_PROJECT_DIR=/path/to/typo3-project in .env.');
   }
   if (/not defined|is not defined|There are no commands defined/i.test(message) && /qa:/.test(message)) {
-    hints.push("The companion extension qa_agent is not installed or its cache is stale. Install it with 'npx qa-agent install-extension <projectDir>' and run 'vendor/bin/typo3 cache:flush'.");
+    hints.push("The PHP helper could not run this TYPO3 command. Check QA_TYPO3_CLI and QA_PROJECT_DIR, or leave QA_TYPO3_CLI empty to use the backend UI.");
   }
   if (/command not found|not recognized/i.test(message) && /ddev/.test(cliPrefix)) {
     hints.push("The ddev binary was not found. Install DDEV or adjust QA_TYPO3_CLI.");
@@ -391,7 +391,44 @@ export function describeDiscovery(discovery: Discovery): string {
   );
 }
 
-export async function runDiscover(options: DiscoverOptions): Promise<Discovery> {
+const DISCOVERY_MAX_AGE_MS = 10 * 60 * 1000;
+
+export function discoveryCacheFile(config: QaConfig): string {
+  const dir = (config.projectDir || process.cwd()).trim() || process.cwd();
+  return join(dir, ".qa-agent", "discovery.json");
+}
+
+export function readFreshDiscoveryCache(config: QaConfig, maxAgeMs = DISCOVERY_MAX_AGE_MS): Discovery | null {
+  const file = discoveryCacheFile(config);
+  if (!existsSync(file)) return null;
+  try {
+    if (Date.now() - statSync(file).mtimeMs > maxAgeMs) return null;
+    const parsed = parseDiscoveryLenient(JSON.parse(readFileSync(file, "utf8")));
+    if (!parsed.discovery.contentElements.length && !parsed.discovery.plugins.length) return null;
+    return parsed.discovery;
+  } catch {
+    return null;
+  }
+}
+
+export function writeDiscoveryCache(config: QaConfig, discovery: Discovery): void {
+  const file = discoveryCacheFile(config);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(discovery, null, 2), "utf8");
+}
+
+export async function runDiscover(options: DiscoverOptions & { reuseCache?: boolean }): Promise<Discovery> {
+  if (options.reuseCache) {
+    const cached = readFreshDiscoveryCache(options.config);
+    if (cached) {
+      console.log("[discover] Reusing discovery.json (under 10 minutes old).");
+      if (options.outFile) {
+        mkdirSync(dirname(options.outFile), { recursive: true });
+        writeFileSync(options.outFile, JSON.stringify(cached, null, 2), "utf8");
+      }
+      return cached;
+    }
+  }
   const { config, beUserForPerms, outFile, forceUiFallback } = options;
   let discovery: Discovery | null = null;
 
@@ -413,7 +450,7 @@ export async function runDiscover(options: DiscoverOptions): Promise<Discovery> 
         const e = err as { stderr?: string | Buffer; stdout?: string | Buffer; message?: string };
         const detail = [e.stderr, e.stdout, e.message].map((x) => x ? String(x) : "").join(" ");
         if (args.some((arg) => arg.startsWith("--pid=")) && /option.*--pid.*does not exist/i.test(detail)) {
-          console.warn("[discover] The installed companion extension is older and does not support --pid. Update it with: npx qa-agent install-extension <projectDir>");
+          console.warn("[discover] This TYPO3 CLI does not support --pid. Retrying discovery without --pid.");
           raw = runTypo3Cli(config.typo3Cli, args.filter((arg) => !arg.startsWith("--pid=")));
         } else {
           throw err;
@@ -469,6 +506,7 @@ export async function runDiscover(options: DiscoverOptions): Promise<Discovery> 
     mkdirSync(dirname(outFile), { recursive: true });
     writeFileSync(outFile, JSON.stringify(discovery, null, 2), "utf8");
   }
+  writeDiscoveryCache(options.config, discovery);
 
   return discovery;
 }

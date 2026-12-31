@@ -47,6 +47,59 @@ test("instructions filter by source and extension key", async () => {
   }
 });
 
+test("named DCE keys plan exactly those plugins", async () => {
+  const dceDiscovery = parseDiscoveryLenient({
+    source: "cli",
+    typo3Version: "14.3.12",
+    majorVersion: 14,
+    contentElements: [
+      { ctype: "dce_dceuid18", label: "DCE 18", group: "dce", extension: "dce", source: "third-party" },
+      { ctype: "dce_idsforimport", label: "IDs for import", group: "dce", extension: "dce", source: "third-party" },
+      { ctype: "dce_dceuid13", label: "DCE 13", group: "dce", extension: "dce", source: "third-party" },
+      { ctype: "header", label: "Header", group: "default", extension: "frontend", source: "core" },
+    ],
+    plugins: [
+      { identifier: "dce_dceuid18", ctype: "dce_dceuid18", registrationType: "ctype", label: "DCE 18", extension: "dce", source: "third-party" },
+      { identifier: "dce_idsforimport", ctype: "dce_idsforimport", registrationType: "ctype", label: "IDs for import", extension: "dce", source: "third-party" },
+      { identifier: "dce_dceuid13", ctype: "dce_dceuid13", registrationType: "ctype", label: "DCE 13", extension: "dce", source: "third-party" },
+      { identifier: "form_formframework", ctype: "form_formframework", registrationType: "ctype", label: "Form", extension: "form", source: "core" },
+      { identifier: "indexedsearch_pi2", ctype: "indexedsearch_pi2", registrationType: "ctype", label: "Indexed Search", extension: "indexed_search", source: "core" },
+    ],
+    recordTables: [],
+    extensions: [],
+  }).discovery;
+  const plan = await runPlan({
+    discovery: dceDiscovery,
+    instruction: "test dce_dceuid18, dce_idsforimport and dce_dceuid13 plugins",
+    config,
+    maxCases: 20,
+  });
+  assert.deepEqual(plan.testCases.map((c) => c.ctype).sort(), ["dce_dceuid13", "dce_dceuid18", "dce_idsforimport"]);
+});
+
+test("mixed picker selection plans content elements, plugins and records together", async () => {
+  const mixedDiscovery = parseDiscoveryLenient({
+    ...discovery,
+    recordTables: [{ table: "tt_address", title: "Address", extension: "tt_address", source: "third-party", fields: [{ name: "name", label: "Name", type: "input" }] }],
+  }).discovery;
+  const plan = await runPlan({
+    discovery: mixedDiscovery,
+    instruction: "Selected 3 item(s)",
+    config,
+    maxCases: 20,
+    selection: { entries: [
+      { scope: "content_elements", id: "header" },
+      { scope: "plugins", id: "news_pi1" },
+      { scope: "records", id: "tt_address" },
+    ] },
+  });
+  assert.deepEqual(plan.testCases.map((c) => c.targetType + ":" + (c.table || c.ctype)), [
+    "content_element:header",
+    "plugin:news_pi1",
+    "record:tt_address",
+  ]);
+});
+
 test("picker selection plans only the chosen items", async () => {
   const plan = await runPlan({
     discovery,

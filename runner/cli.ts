@@ -32,7 +32,7 @@ program.option("--env-file <file>", "Read settings from this env file instead of
 program
   .name("qa-agent")
   .description("Autonomous TYPO3 Backend QA/QC Agent & Upgrade Comparison Runner")
-  .version("1.1.0");
+  .version("2.3.0");
 
 // ====================================================
 // MAIN COMMAND 1: test (one-shot discover -> plan -> run -> report -> cleanup)
@@ -48,7 +48,7 @@ program
   .option("--a11y-strict", "Fail the run if serious or critical axe-core accessibility violations are found")
   .option("-u, --url <url>", "Target TYPO3 base URL")
   .option("--cli <cmd>", "TYPO3 CLI command prefix (leave empty for UI-only cloud mode)")
-  .option("--ui-fallback", "Force backend UI discovery & UI cleanup without companion extension")
+  .option("--ui-fallback", "Force backend UI discovery and UI cleanup")
   .option("--provider <mode>", "Optional AI provider override: rules | auto | grok | cursor")
   .option("--plan <file>", "Run a TestPlan JSON written by the host agent (see skills/typo3-qa/references/plan-schema.md)")
   .option("--run-id <id>", "Explicit run ID tag")
@@ -94,6 +94,7 @@ program
       config,
       outFile: discoveryPath,
       forceUiFallback: Boolean(opts.uiFallback),
+      reuseCache: !opts.uiFallback,
     });
     console.log(
       `[1/4 discover] ${describeDiscovery(discovery)}`,

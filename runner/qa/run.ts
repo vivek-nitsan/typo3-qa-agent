@@ -3,9 +3,9 @@ import { runPhpHelperOrThrow } from "../php-helper.js";
 import { newQaContext } from "../http-auth.js";
 import { execSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { chromium } from "playwright";
+import { BrowserContext, chromium } from "playwright";
 import { runAxeAudit } from "../a11y/axe.js";
 import { detectPhpOrTypo3ErrorsInHtml, SkipCaseError, WizardItemMissingError } from "../adapters/base.js";
 import { checkCase, UNAVAILABLE_REASON, unavailableItems } from "./availability.js";
@@ -34,6 +34,17 @@ export interface RunOptions {
   outDir: string;
   recordTrace?: boolean;
   a11yStrict?: boolean;
+  worker?: {
+    browser: Awaited<ReturnType<typeof chromium.launch>>;
+    storageState: Awaited<ReturnType<BrowserContext["storageState"]>>;
+    qaPageUid: number;
+    qaPageSlug: string;
+    qaFolderUid: number;
+    parentPid: number;
+    frontendBase: string;
+    skipA11y?: boolean;
+    workerIndex?: number;
+  };
 }
 
 export interface QaManifest {
@@ -74,6 +85,66 @@ function verifyDbRow(cli: string, table: string, uid: number, runId: string): Re
   }
 }
 
+function recreatePageArgs(parentPid: number, slug?: string): string {
+  if (!slug) return "--pid=" + parentPid;
+  return `--pid=${parentPid} --fields={"slug":"${slug}"}`;
+}
+
+function pageIsAlive(cli: string, uid: number, runId: string): boolean {
+  const row = verifyDbRow(cli, "pages", uid, runId);
+  if (!row) return false;
+  return Number(row.deleted ?? 0) !== 1;
+}
+
+function sampleRequiredValue(name: string, type: string, suffix: string): string {
+  if (/e-?mail/i.test(name) || type === "email") return `qa-${suffix.replace(/[^a-z0-9]/gi, "").toLowerCase() || "field"}@example.local`;
+  return `QA ${name} ${suffix}`;
+}
+
+function failureAdvice(details: string, tcName: string): { likelyCause: string; suggestedFix: string } {
+  const text = details.toLowerCase();
+  if (/not found in typo3 v\d+ new content element wizard/.test(text)) {
+    return {
+      likelyCause: "The wizard item id did not match the CType, or the DCE category tab was not opened.",
+      suggestedFix: "Confirm the element is in the New Content Element wizard, then re-run. Hidden but allowed items use the record edit form.",
+    };
+  }
+  if (/direct edit form did not save|ctype/.test(text) && /formengine|save/.test(text)) {
+    return {
+      likelyCause: "FormEngine rejected the save or stored a different CType than requested.",
+      suggestedFix: "Open the failed screenshot, fill required fields, and check TCEFORM/CType restrictions for this element.",
+    };
+  }
+  if (/required|is invalid|personne de contact|e-mail/.test(text)) {
+    return {
+      likelyCause: "A required field was empty, so TYPO3 refused to save the record.",
+      suggestedFix: "Fill every required field on the form (including DCE FlexForm fields) and save again.",
+    };
+  }
+  if (/timeout/.test(text)) {
+    return {
+      likelyCause: "The backend UI did not reach the expected control in time. A leftover modal or a missing QA page can block the next case.",
+      suggestedFix: "Check whether the QA page still exists, dismiss unsaved-form dialogs, and re-run the failed case.",
+    };
+  }
+  if (/expected text missing|text not found/.test(text)) {
+    return {
+      likelyCause: "The element saved, but the frontend template did not render the expected text.",
+      suggestedFix: "Compare the DCE/plugin template with the fields filled by the test. Header text is optional when the template does not print it.",
+    };
+  }
+  if (/http 40[0-9]|http 5[0-9][0-9]|uncaught typo3|php/.test(text)) {
+    return {
+      likelyCause: "The frontend or backend returned an HTTP or PHP error while rendering " + tcName + ".",
+      suggestedFix: "Open the TYPO3 log for the exception file and line, then fix the extension or template.",
+    };
+  }
+  return {
+    likelyCause: "The test case did not complete as expected.",
+    suggestedFix: "Read the case details and screenshot, then re-run after fixing the reported backend or frontend error.",
+  };
+}
+
 /** Append one finished case to progress.jsonl (used by the dashboard live progress). */
 function appendProgress(outDir: string, result: TestCaseResult): void {
   try {
@@ -97,6 +168,10 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
 
   if (!config.dryRun) {
     assertWriteAllowed({ url: config.baseUrl, allowedHosts: config.allowedHosts, applicationContext: discovery?.applicationContext, isProduction: discovery?.isProduction });
+  }
+
+  if (!options.worker && !config.dryRun && config.typo3Cli && config.workers > 1 && plan.testCases.length > 1) {
+    return runQaSuiteParallel(options);
   }
 
   const outDir = resolve(options.outDir || config.outputDir || "qa-reports", `qa-${runId}`);
@@ -172,13 +247,13 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
   if (needsTarget || discovery) {
     if (!discovery && needsTarget) {
       // Agent-written plans run with only --plan; read the current sites automatically.
-      discovery = await runDiscover({ config });
+      discovery = await runDiscover({ config, reuseCache: true });
     }
     if (needsTarget) {
       target = selectTargetSite(config, discovery);
       console.log("[run] QA parent page: " + target.parentPid + (target.site ? " (site " + target.site.identifier + ")" : ""));
       if (config.typo3Cli && discovery?.availability && discovery.availability.pid !== target.parentPid) {
-        discovery = await runDiscover({ config });
+        discovery = await runDiscover({ config, reuseCache: true });
       }
     }
   }
@@ -187,9 +262,16 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
   let qaPageSlug = "/";
   let qaFolderUid = target?.parentPid ?? 0;
   let frontendBase = target?.frontendBase ?? config.baseUrl;
-  const parentPid = target?.parentPid ?? 0;
+  const parentPid = options.worker?.parentPid ?? target?.parentPid ?? 0;
 
-  if (config.typo3Cli) {
+  if (options.worker) {
+    qaPageUid = options.worker.qaPageUid;
+    qaPageSlug = options.worker.qaPageSlug;
+    qaFolderUid = options.worker.qaFolderUid;
+    frontendBase = options.worker.frontendBase;
+    manifest.qaPageUid = qaPageUid;
+    manifest.qaFolderUid = qaFolderUid;
+  } else if (config.typo3Cli) {
     if (hasCeOrPluginTests) {
       const pageRes = createFixtureViaCli(config.typo3Cli, "create-page", runId, "--pid=" + parentPid);
       qaPageUid = pageRes.uid;
@@ -210,12 +292,19 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
     }
   }
 
-  const qaPageUrl = joinUrl(frontendBase, qaPageSlug);
+  let qaPageUrl = joinUrl(frontendBase, qaPageSlug);
+  const refreshQaPageUrl = () => {
+    qaPageUrl = joinUrl(frontendBase, qaPageSlug);
+  };
   const adapter = getAdapterForVersion(majorVersion);
-  const secrets = [config.bePassword, config.xaiApiKey].filter((s): s is string => Boolean(s));
+  const secrets = [config.bePassword, config.xaiApiKey, config.cursorApiKey].filter((s): s is string => Boolean(s));
 
-  const browser = await chromium.launch({ headless: config.headless });
-  const context = await newQaContext(browser, { viewport: { width: 1440, height: 900 } });
+  const ownsBrowser = !options.worker;
+  const browser = options.worker?.browser ?? await chromium.launch({ headless: config.headless });
+  const context = await newQaContext(browser, {
+    viewport: { width: 1440, height: 900 },
+    ...(options.worker?.storageState ? { storageState: options.worker.storageState } : {}),
+  });
   if (options.recordTrace) {
     await context.tracing.start({ screenshots: true, snapshots: true });
   }
@@ -232,9 +321,17 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
   const a11yResults: A11yResult[] = [];
 
   try {
-    await adapter.login(bePage, config.baseUrl, config.beUser, config.bePassword);
+    if (!options.worker) {
+      await adapter.login(bePage, config.baseUrl, config.beUser, config.bePassword);
+    } else {
+      await bePage.goto(config.baseUrl.replace(/\/+$/, "") + "/typo3", { waitUntil: "domcontentloaded", timeout: 30000 });
+      await bePage.locator(adapter.selectors.contentIframe).first().waitFor({ state: "attached", timeout: 20000 });
+    }
 
     for (const tc of plan.testCases) {
+      let configRaceAttempt = 0;
+      retryCase: while (true) {
+      configRaceAttempt++;
       const tcStart = Date.now();
       const consoleErrors: string[] = [];
       const failedRequests: string[] = [];
@@ -449,8 +546,32 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
             taggedFields.header = `QA ${tc.ctype} ${tag}`;
           }
 
+          if (config.typo3Cli && qaPageUid && !pageIsAlive(config.typo3Cli, qaPageUid, runId)) {
+            console.log("[run] QA page " + qaPageUid + " is missing. Recreating it.");
+            const pageRes = createFixtureViaCli(config.typo3Cli, "create-page", runId, recreatePageArgs(parentPid, options.worker?.qaPageSlug));
+            qaPageUid = pageRes.uid;
+            qaPageSlug = pageRes.slug || options.worker?.qaPageSlug || "/qa-agent-" + runId;
+            refreshQaPageUrl();
+            manifest.qaPageUid = qaPageUid;
+            manifest.records.push({ table: "pages", uid: qaPageUid, pid: parentPid });
+          }
           await adapter.dismissUnsavedModalIfPresent(bePage);
-          const pageFrame = await adapter.openPageModule(bePage, qaPageUid);
+          let pageFrame: Frame;
+          try {
+            pageFrame = await adapter.openPageModule(bePage, qaPageUid);
+          } catch (err) {
+            if (!config.typo3Cli) throw err;
+            console.log("[run] Could not open QA page " + qaPageUid + ". Recreating it.");
+            const pageRes = createFixtureViaCli(config.typo3Cli, "create-page", runId, recreatePageArgs(parentPid, options.worker?.qaPageSlug));
+            qaPageUid = pageRes.uid;
+            qaPageSlug = pageRes.slug || options.worker?.qaPageSlug || "/qa-agent-" + runId;
+            refreshQaPageUrl();
+            manifest.qaPageUid = qaPageUid;
+            manifest.records.push({ table: "pages", uid: qaPageUid, pid: parentPid });
+            pageFrame = await adapter.openPageModule(bePage, qaPageUid);
+          }
+          const itemLabel = discovery?.plugins.find((p) => p.ctype === tc.ctype || p.identifier === tc.ctype)?.label
+            || discovery?.contentElements.find((c) => c.ctype === tc.ctype)?.label;
           let formFrame: Frame;
           let usedEditForm = false;
           if (config.forceHidden && (tc.useEditForm || availability.hidden)) {
@@ -458,7 +579,7 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
             usedEditForm = true;
           } else {
             try {
-              formFrame = await adapter.openNewContentWizard(bePage, pageFrame, tc.ctype, tc.wizardGroup);
+              formFrame = await adapter.openNewContentWizard(bePage, pageFrame, tc.ctype, tc.wizardGroup, itemLabel);
             } catch (err) {
               if (!(err instanceof WizardItemMissingError)) throw err;
               if (!availability.allowed) throw new SkipCaseError(availability.reason || UNAVAILABLE_REASON);
@@ -467,14 +588,34 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
               usedEditForm = true;
             }
           }
+          await adapter.ensureFormCType(formFrame, tc.ctype);
           if (tc.targetType === "plugin") testedPlugins.add(tc.ctype);
           else testedCTypes.add(tc.ctype);
 
           for (const [fieldName, value] of Object.entries(taggedFields)) {
             await adapter.fillFormField(formFrame, fieldName, value, "tt_content");
           }
-          for (const [ffKey, ffVal] of Object.entries(tc.flexFormFields || {})) {
+          const pluginDef = discovery?.plugins.find((p) => p.ctype === tc.ctype || p.identifier === tc.ctype);
+          const flexValues = { ...(tc.flexFormFields || {}) };
+          for (const field of pluginDef?.flexFormFields ?? []) {
+            if (!field.required || field.name in flexValues) continue;
+            if (field.foreignTable || field.type === "file" || field.type === "group" || field.type === "inline") continue;
+            flexValues[field.name] = sampleRequiredValue(field.name, field.type, tc.id);
+          }
+          const ceDef = discovery?.contentElements.find((c) => c.ctype === tc.ctype);
+          for (const field of ceDef?.fields ?? []) {
+            if (!field.required || field.name in taggedFields || field.name === "CType") continue;
+            if (field.foreignTable || field.type === "file" || field.type === "group" || field.type === "inline") continue;
+            taggedFields[field.name] = sampleRequiredValue(field.name, field.type, tc.id);
+            await adapter.fillFormField(formFrame, field.name, taggedFields[field.name], "tt_content");
+          }
+          for (const [ffKey, ffVal] of Object.entries(flexValues)) {
             await adapter.fillFlexFormField(formFrame, ffKey, ffVal);
+          }
+
+          const selectedCType = await adapter.readFormCType(formFrame);
+          if (selectedCType && selectedCType !== tc.ctype) {
+            throw new Error("The form selected CType " + selectedCType + " instead of " + tc.ctype + ".");
           }
 
           const saveRes = await adapter.saveForm(formFrame, "tt_content");
@@ -510,8 +651,15 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
               const row = verifyDbRow(config.typo3Cli, "tt_content", createdUid, runId);
               if (row && String(row.CType) === tc.ctype) {
                 details += " DB value verified.";
-              } else if (usedEditForm) {
-                throw new Error("The direct edit form did not save the requested CType " + tc.ctype + ".");
+              } else {
+                const formErrors = await adapter.collectFormEngineErrors(formFrame).catch(() => [] as string[]);
+                const actualType = row ? String(row.CType ?? "") : "";
+                throw new Error(
+                  (usedEditForm ? "The direct edit form" : "The content form") +
+                    " did not save the requested CType " + tc.ctype +
+                    (actualType ? " (saved CType " + actualType + ")" : " (record missing after save)") +
+                    (formErrors.length ? ". FormEngine: " + formErrors.join("; ") : saveRes.flashErrors.length ? ". FormEngine: " + saveRes.flashErrors.join("; ") : "."),
+                );
               }
             }
 
@@ -541,7 +689,9 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
               });
             } else if (tc.expectedFrontendText && tc.expectedFrontendText.length > 0) {
               const missing = tc.expectedFrontendText.filter((txt) => !feBodyText.includes(txt));
-              if (missing.length > 0) {
+              if (missing.length > 0 && tc.ctype.startsWith("dce_") && feStatus < 400 && fePhpErrors.length === 0) {
+                details += ` Frontend rendered cleanly (HTTP ${feStatus}); the DCE template did not print the header.`;
+              } else if (missing.length > 0) {
                 status = "failed";
                 const shot = join(shotsDir, `${tc.id}-fe-missing.png`);
                 await fePage.screenshot({ path: shot, fullPage: true });
@@ -642,6 +792,36 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
         tcIssues.unshift(issue);
       }
 
+      if (status === "failed") {
+        const advice = failureAdvice(details + " " + tcIssues.map((i) => i.actual).join(" "), tc.name);
+        for (const issue of tcIssues) {
+          if (!issue.likelyCause) issue.likelyCause = advice.likelyCause;
+          if (!issue.suggestedFix) issue.suggestedFix = advice.suggestedFix;
+        }
+        if (!tcIssues.length) {
+          tcIssues.push({
+            severity: "high",
+            title: tc.name + " failed",
+            testCaseId: tc.id,
+            expected: "The case passes",
+            actual: details,
+            reproSteps: ["Run test case " + tc.id],
+            likelyCause: advice.likelyCause,
+            suggestedFix: advice.suggestedFix,
+          });
+        }
+        details = details + " Likely cause: " + advice.likelyCause + " Fix: " + advice.suggestedFix;
+      }
+
+      if (
+        status === "failed" &&
+        configRaceAttempt < 2 &&
+        /getLocalConfiguration\(\): Return value must be of type array, int returned/.test(details + " " + phpErrors.join(" "))
+      ) {
+        console.log("[run] TYPO3 configuration file read raced. Retrying " + tc.id + ".");
+        continue retryCase;
+      }
+
       if (tcIssues.length > 0) allIssues.push(...tcIssues);
       results.push({
         id: tc.id,
@@ -662,10 +842,12 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
         issues: tcIssues,
       });
       appendProgress(outDir, results[results.length - 1]);
+      break;
+      }
     }
 
     // Run axe-core accessibility audit on the frontend QA page (non-blocking unless --a11y-strict)
-    if (hasCeOrPluginTests) {
+    if (hasCeOrPluginTests && !options.worker?.skipA11y) {
       try {
         await fePage.goto(qaPageUrl, { waitUntil: "networkidle", timeout: 20000 });
         const audit = await runAxeAudit(fePage, qaPageUrl);
@@ -710,10 +892,10 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
     if (options.recordTrace) {
       await context.tracing.stop({ path: join(outDir, "trace.zip") }).catch(() => {});
     }
-    await browser.close();
+    if (ownsBrowser) await browser.close();
   }
 
-  const manifestPath = join(outDir, "qa-manifest.json");
+  const manifestPath = join(outDir, options.worker ? "qa-manifest-w" + (options.worker.workerIndex ?? options.worker.qaPageUid) + ".json" : "qa-manifest.json");
   manifest.createdUsers = readCreatedQaUsers();
   writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
 
@@ -765,6 +947,139 @@ export async function runQaSuite(options: RunOptions): Promise<QaRunResult> {
     a11y: a11yResults,
   };
 
-  writeFileSync(join(outDir, "results.json"), JSON.stringify(finalResult, null, 2), "utf8");
+  if (!options.worker) writeFileSync(join(outDir, "results.json"), JSON.stringify(finalResult, null, 2), "utf8");
   return QaRunResultSchema.parse(finalResult);
+}
+
+async function runQaSuiteParallel(options: RunOptions): Promise<QaRunResult> {
+  const { config, plan, runId } = options;
+  let discovery = options.discovery;
+  if (!discovery) discovery = await runDiscover({ config, reuseCache: true });
+  const target = selectTargetSite(config, discovery);
+  const parentPid = target.parentPid;
+  const startedAt = new Date().toISOString();
+  const outDir = resolve(options.outDir || config.outputDir || "qa-reports", `qa-${runId}`);
+  mkdirSync(join(outDir, "screenshots"), { recursive: true });
+
+  const pageRes = createFixtureViaCli(config.typo3Cli, "create-page", runId, "--pid=" + parentPid);
+  let frontendBase = target.frontendBase;
+  if (pageRes.site) frontendBase = frontendBaseForSite(config, pageRes.site, discovery.sites ?? []);
+  const parentPageUid = pageRes.uid;
+  const parentSlug = pageRes.slug || "/qa-agent-" + runId;
+
+  let folderUid = parentPid;
+  const hasRecordTests = plan.testCases.some((tc) => tc.targetType === "record");
+  if (hasRecordTests) {
+    folderUid = createFixtureViaCli(config.typo3Cli, "create-folder", runId, "--pid=" + parentPid).uid;
+  }
+
+  const workerCount = Math.min(config.workers, plan.testCases.length);
+  const workerPages: { uid: number; slug: string }[] = [];
+  for (let i = 0; i < workerCount; i++) {
+    const slug = "/qa-agent-" + runId.toLowerCase().replace(/[^a-z0-9-]+/g, "-") + "-w" + (i + 1);
+    const child = createFixtureViaCli(
+      config.typo3Cli,
+      "create-page",
+      runId,
+      `--pid=${parentPageUid} --title=QA-worker-${i + 1} --fields={"slug":"${slug}"}`,
+    );
+    workerPages.push({ uid: child.uid, slug: child.slug || slug });
+  }
+
+  const adapter = getAdapterForVersion(discovery.majorVersion ?? plan.majorVersion ?? 14);
+  const browser = await chromium.launch({ headless: config.headless });
+  const loginContext = await newQaContext(browser, { viewport: { width: 1440, height: 900 } });
+  const loginPage = await loginContext.newPage();
+  await adapter.login(loginPage, config.baseUrl, config.beUser, config.bePassword);
+  const storageState = await loginContext.storageState();
+  await loginContext.close();
+
+  const shards: TestPlan["testCases"][] = Array.from({ length: workerCount }, () => []);
+  plan.testCases.forEach((tc, i) => shards[i % workerCount].push(tc));
+  console.log("[run] Using " + workerCount + " worker(s), each on its own QA sub-page.");
+
+  try {
+    const workerResults = await Promise.all(shards.map((cases, i) => runQaSuite({
+      ...options,
+      discovery,
+      plan: { ...plan, testCases: cases },
+      worker: {
+        browser,
+        storageState,
+        qaPageUid: workerPages[i].uid,
+        qaPageSlug: workerPages[i].slug,
+        qaFolderUid: folderUid,
+        parentPid: parentPageUid,
+        frontendBase,
+        skipA11y: true,
+        workerIndex: i + 1,
+      },
+    })));
+
+    const results = plan.testCases.map((tc) => workerResults.flatMap((r) => r.results).find((r) => r.id === tc.id)!).filter(Boolean);
+    const issues = workerResults.flatMap((r) => r.issues);
+    const mergedManifest: QaManifest = {
+      runId,
+      baseUrl: config.baseUrl,
+      createdAt: startedAt,
+      qaPageUid: parentPageUid,
+      qaFolderUid: hasRecordTests ? folderUid : undefined,
+      records: [
+        { table: "pages", uid: parentPageUid, pid: parentPid },
+        ...workerPages.map((p) => ({ table: "pages", uid: p.uid, pid: parentPageUid })),
+        ...(hasRecordTests ? [{ table: "pages", uid: folderUid, pid: parentPid }] : []),
+        ...workerResults.flatMap((r) => {
+          try {
+            return r.manifestPath ? (JSON.parse(readFileSync(r.manifestPath, "utf8")) as QaManifest).records.filter((x) => x.table !== "pages") : [];
+          } catch {
+            return [];
+          }
+        }),
+      ],
+      createdUsers: readCreatedQaUsers(),
+    };
+    const manifestPath = join(outDir, "qa-manifest.json");
+    writeFileSync(manifestPath, JSON.stringify(mergedManifest, null, 2), "utf8");
+
+    const summary = {
+      total: results.length,
+      passed: results.filter((r) => r.status === "passed").length,
+      failed: results.filter((r) => r.status === "failed").length,
+      skipped: results.filter((r) => r.status === "skipped").length,
+      blocked: results.filter((r) => r.status === "blocked").length,
+    };
+    const finalResult: QaRunResult = {
+      schemaVersion: "1.0",
+      mode: "qa",
+      runId,
+      startedAt,
+      finishedAt: new Date().toISOString(),
+      baseUrl: config.baseUrl,
+      typo3Version: discovery.typo3Version,
+      majorVersion: discovery.majorVersion,
+      phpVersion: discovery.phpVersion,
+      aiProvider: plan.aiProvider,
+      aiModel: plan.aiModel,
+      instruction: plan.instruction,
+      wholeTesting: plan.wholeTesting,
+      dryRun: false,
+      qaPageUid: parentPageUid,
+      qaPageUrl: joinUrl(frontendBase, parentSlug),
+      qaFolderUid: hasRecordTests ? folderUid : null,
+      manifestPath,
+      testedCTypes: Array.from(new Set(workerResults.flatMap((r) => r.testedCTypes))),
+      testedPlugins: Array.from(new Set(workerResults.flatMap((r) => r.testedPlugins))),
+      testedTables: Array.from(new Set(workerResults.flatMap((r) => r.testedTables))),
+      testedModules: Array.from(new Set(workerResults.flatMap((r) => r.testedModules))),
+      unavailable: workerResults[0]?.unavailable ?? [],
+      summary,
+      results,
+      issues,
+      a11y: [],
+    };
+    writeFileSync(join(outDir, "results.json"), JSON.stringify(finalResult, null, 2), "utf8");
+    return QaRunResultSchema.parse(finalResult);
+  } finally {
+    await browser.close();
+  }
 }

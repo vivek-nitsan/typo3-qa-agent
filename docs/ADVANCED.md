@@ -1,6 +1,6 @@
 # TYPO3 QA Agent: advanced usage
 
-You don't need this page for normal use. The skill sets everything up by itself.
+You don't need this page for normal use. The dashboard (`npm start`) and the skill set everything up by themselves.
 
 ## Manual setup
 
@@ -10,13 +10,7 @@ You don't need this page for normal use. The skill sets everything up by itself.
    npx qa-agent doctor --fix
    ```
 
-2. Install the companion extension into your TYPO3 project:
-   ```bash
-   npx qa-agent install-extension /path/to/typo3-project
-   ```
-   This copies the extension to `<projectDir>/packages/qa_agent` and installs it with DDEV.
-
-3. Edit `.env` (created in step 1, never commit it):
+2. Edit `.env`, or better `<project>/.qa-agent/.env` (never commit it):
    ```dotenv
    QA_BASE_URL=https://my-project.ddev.site
    QA_TYPO3_CLI=ddev exec vendor/bin/typo3
@@ -24,14 +18,15 @@ You don't need this page for normal use. The skill sets everything up by itself.
    ```
    `QA_PROJECT_DIR` is the TYPO3 project folder. Set it when qa-agent is not inside that folder.
    To keep settings per project, pass `--env-file <project>/.qa-agent/.env` or set `QA_ENV_FILE`.
+   Discovery, fixtures, cleanup and QA users use the standalone PHP helper (`runner/php/qa-helper.php`). Nothing is installed into the TYPO3 project.
 
-4. Create the QA backend user:
+3. Create the QA backend user:
    ```bash
    npx qa-agent doctor --create-user
    ```
-   This creates the user `qa_bot` and saves its login to `.env`.
+   This creates the user `qa_bot` and saves its login to the env file.
 
-5. Run the tests:
+4. Run the tests:
    ```bash
    npx qa-agent test --all
    ```
@@ -41,7 +36,8 @@ You don't need this page for normal use. The skill sets everything up by itself.
 
 | Command | What it does |
 |---|---|
-| `npx qa-agent test "test text element"` | Test only what you ask for. Record tables are tested only when you name them, e.g. `test news records`. |
+| `npx qa-agent ui` | Open the local dashboard (projects, settings, mixed picker, reports). |
+| `npx qa-agent test "test text element"` | Test only what you ask for. Named CType or list_type keys such as `dce_dceuid18` are planned first. Record tables are tested only when you name them, e.g. `test news records`. |
 | `npx qa-agent test --all` | Test content elements, plugins, record tables and backend modules. |
 | `npx qa-agent compare <oldUrl> <newUrl>` | Compare two TYPO3 sites or versions. The first site is only read. |
 | `npx qa-agent code packages/my_extension` | Check extension code with PHPStan, PHPUnit and Infection (only when asked). |
@@ -51,40 +47,33 @@ You don't need this page for normal use. The skill sets everything up by itself.
 
 - Add the skill, then ask your agent, for example: "do whole testing" or "compare v13 and v14".
 - In cloud agents without DDEV, leave `QA_TYPO3_CLI` empty. The agent then uses the backend UI.
-- No API key is needed.
+- The default planner (`QA_AI_PROVIDER=rules`, dashboard **None**) needs no API key.
+- Optional planning: set **Settings > AI** to Cursor or Grok, or set `QA_AI_PROVIDER=cursor` with `CURSOR_API_KEY`, or `QA_AI_PROVIDER=grok` with `XAI_API_KEY`. Use **Test AI** in the dashboard to check the provider. Saving settings keeps a stored key when the field is left empty.
 
 ## Troubleshooting
 
 | Problem | Fix |
 |---|---|
-| DDEV says `could not find a project` | Set `QA_PROJECT_DIR=/path/to/typo3-project` in `.env`, or run qa-agent from the project folder. |
-| `Your login attempt did not succeed` | Run `npx qa-agent doctor --create-user`. Without the CLI, create the user in **System > Backend Users** and put the login in `.env`. |
-| TYPO3 says a `qa:` command is not defined | Run `ddev exec vendor/bin/typo3 cache:flush`. If it is still missing, run `npx qa-agent install-extension <projectDir>` again. |
-| Composer cannot find `nitsan/typo3-qa-agent` in DDEV | The extension must be inside the project. Use `npx qa-agent install-extension <projectDir>`, not a path outside the project. |
-| QA page is in the wrong site, or the Page module shows `NullSite` | By default, QA data goes under the root page of the first discovered site. Set `QA_SITE=camino` (site identifier or site base URL), or `QA_PARENT_PID=33` to choose a specific parent page. Without the CLI, the UI fallback uses the site matching `QA_BASE_URL`. `QA_PARENT_PID` takes priority if both are set. After updating the companion extension, reinstall it into your project and flush the TYPO3 cache. |
+| DDEV says `could not find a project` | Set `QA_PROJECT_DIR=/path/to/typo3-project` in the env file, or run qa-agent from the project folder. |
+| `Your login attempt did not succeed` | Run `npx qa-agent doctor --create-user`. Without the CLI, create the user in **System > Backend Users** and put the login in the env file. |
+| The PHP helper cannot start TYPO3 | Check `QA_TYPO3_CLI` and `QA_PROJECT_DIR`. Classic installs can use `php typo3/sysext/core/bin/typo3`. If the CLI is empty, discovery falls back to the backend UI. |
+| QA page is in the wrong site, or the Page module shows `NullSite` | By default, QA data goes under the root page of the site that matches `QA_BASE_URL`. Set `QA_SITE=camino` (site identifier or site base URL), or `QA_PARENT_PID=33` to choose a specific parent page. `QA_PARENT_PID` takes priority if both are set. |
 | A content element is hidden from the New Content Element wizard | Discovery checks the QA parent page's TSconfig. General plans leave out hidden items. An explicitly requested item that is still allowed by TCEFORM is created through the record edit form; items removed by TCEFORM are skipped. Use `--force-hidden` to include hidden but allowed items in general plans. The HTML report lists these under **Not available on this page**. |
+| A DCE (`dce_*`) is missing from the wizard | On TYPO3 14 the wizard only shows the selected category. The runner opens the main content column (`colPos=0`), switches to the DCE category, and matches ids such as `dce_dce_dceuid18`. If the item is still missing, the edit-form fallback checks the saved CType and reports the FormEngine error. |
 | `site error (likely not a QA-agent problem)` | An extension caused the error shown in the report. The issue names the extension and the file and line. |
-| Discovery reports `unknown` | The backend UI could not read that part. Install the companion extension for full discovery. |
+| Discovery reports `unknown` | The backend UI could not read that part. Check the TYPO3 CLI, or run with `--ui-fallback` and inspect the backend. |
+| Cursor planning fails | Install `cursor-agent`, set `CURSOR_API_KEY`, and use **Test AI**. On error the runner falls back to the rules planner. |
 
 ## Advanced
 
-### Manual extension install
-From the TYPO3 project root:
-```bash
-mkdir -p packages
-rsync -a --delete /path/to/typo3-qa-agent/ns_qa_agent/ packages/qa_agent/
-ddev composer config repositories.qa-agent '{"type": "path", "url": "packages/qa_agent", "options": {"symlink": true}}'   # only if packages/* is not already a path repository
-ddev composer require nitsan/typo3-qa-agent:@dev
-ddev exec vendor/bin/typo3 extension:setup --extension=qa_agent
-ddev exec vendor/bin/typo3 cache:flush
-```
-
 ### Discovery
-- With the companion extension, discovery uses the TYPO3 CLI.
-- Without it, or with `--ui-fallback`, discovery reads the backend UI.
+- With a TYPO3 CLI, discovery uses the standalone PHP helper. The helper is copied into the project for the call and deleted afterwards.
+- Without the CLI, or with `--ui-fallback`, discovery reads the backend UI.
 - If the CLI command fails, the agent falls back to the UI and says so.
 - If the CLI output has unexpected values, the agent fixes them and prints warnings. It does not fall back.
+- Discovery is reused for 10 minutes when the cache is fresh.
 - `QA_MAX_CASES` limits the number of test cases in whole testing (default 40).
+- `QA_WORKERS` (default 3) runs cases in parallel. Each worker uses its own QA sub-page.
 
 ### QA backend users
 - `doctor` and `test` check the backend login first.
@@ -123,7 +112,7 @@ Frontend pages are checked with axe-core. Results are warnings by default. `--a1
 - Test data is tagged `[QA-AGENT <runId>]`. Cleanup removes only data from that run.
 
 ### Optional AI providers
-The default is `QA_AI_PROVIDER=rules`, which needs no API key. For headless runs you can set `grok` (with `XAI_API_KEY`), `cursor` (Cursor CLI) or `auto`.
+The default is `QA_AI_PROVIDER=rules`, which needs no API key. For headless runs you can set `cursor` (with `CURSOR_API_KEY` and the Cursor CLI), `grok` (with `XAI_API_KEY`) or `auto`. Plans stay limited to items found in discovery. Failed cases include a short likely cause and fix.
 
 ### Development
 ```bash

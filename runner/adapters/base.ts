@@ -27,7 +27,10 @@ export interface Typo3Adapter {
   openListModule(page: Page, pageUid: number): Promise<Frame>;
   openNewRecordForm(page: Page, table: string, pid: number): Promise<Frame>;
   openBackendModule(page: Page, moduleIdentifier: string): Promise<{ opened: boolean; phpErrors: string[] }>;
-  openNewContentWizard(page: Page, contentFrame: Frame, ctype: string, wizardGroup?: string): Promise<Frame>;
+  openNewContentWizard(page: Page, contentFrame: Frame, ctype: string, wizardGroup?: string, label?: string): Promise<Frame>;
+  readFormCType(formFrame: Frame): Promise<string | null>;
+  ensureFormCType(formFrame: Frame, ctype: string): Promise<void>;
+  collectFormEngineErrors(formFrame: Frame): Promise<string[]>;
   openNewContentEditForm(page: Page, contentFrame: Frame, pageUid: number, ctype: string, listType?: string | null): Promise<Frame>;
   fillFormField(formFrame: Frame, fieldName: string, value: string | number | boolean, table?: string): Promise<boolean>;
   fillFlexFormField(formFrame: Frame, fieldName: string, value: string | number | boolean): Promise<boolean>;
@@ -77,8 +80,7 @@ export class BaseTypo3Adapter implements Typo3Adapter {
       await userInput.fill(username);
       await page.locator(this.selectors.loginPassword).fill(password);
       await page.locator(this.selectors.loginSubmit).click();
-      await page.waitForLoadState("networkidle");
-      await page.waitForTimeout(1000);
+      await page.locator(this.selectors.contentIframe).first().waitFor({ state: "attached", timeout: 20000 }).catch(() => {});
     }
     const iframe = page.locator(this.selectors.contentIframe);
     if ((await iframe.count()) === 0) {
@@ -110,7 +112,7 @@ export class BaseTypo3Adapter implements Typo3Adapter {
         }
       }
       if (!clicked) await page.keyboard.press("Escape").catch(() => {});
-      await page.waitForTimeout(400);
+      await modal.waitFor({ state: "hidden", timeout: 2000 }).catch(() => {});
     }
   }
 
@@ -128,8 +130,8 @@ export class BaseTypo3Adapter implements Typo3Adapter {
         ? `${curUrl}&id=${pageUid}`
         : `${curUrl}?id=${pageUid}`;
 
-    const response = await frame.goto(targetUrl, { waitUntil: "networkidle", timeout: 20000 });
-    await page.waitForTimeout(500);
+    const response = await frame.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 20000 });
+    await frame.locator("body").first().waitFor({ state: "attached", timeout: 10000 }).catch(() => {});
     await assertNoSiteError(frame, response);
     return frame;
   }
@@ -145,8 +147,8 @@ export class BaseTypo3Adapter implements Typo3Adapter {
     if (!frame) throw new Error("Could not access TYPO3 backend content iframe.");
     const url = new URL(href, page.url());
     url.searchParams.set("id", String(pageUid));
-    const response = await frame.goto(url.href, { waitUntil: "networkidle", timeout: 20000 });
-    await page.waitForTimeout(500);
+    const response = await frame.goto(url.href, { waitUntil: "domcontentloaded", timeout: 20000 });
+    await frame.locator("body").first().waitFor({ state: "attached", timeout: 10000 }).catch(() => {});
     await assertNoSiteError(frame, response);
     return frame;
   }
@@ -158,9 +160,8 @@ export class BaseTypo3Adapter implements Typo3Adapter {
     if (direct) return direct;
     if (await navBtn.count()) {
       await navBtn.click();
-      await page.waitForTimeout(600);
+      await page.locator(this.selectors.contentIframe).first().waitFor({ state: "attached", timeout: 15000 });
       await this.dismissUnsavedModalIfPresent(page);
-      await page.waitForTimeout(400);
     }
     return this.navigateIframeToPageId(page, pageUid);
   }
@@ -175,9 +176,8 @@ export class BaseTypo3Adapter implements Typo3Adapter {
     if (direct) return direct;
     if (await listNav.count()) {
       await listNav.click();
-      await page.waitForTimeout(600);
+      await page.locator(this.selectors.contentIframe).first().waitFor({ state: "attached", timeout: 15000 });
       await this.dismissUnsavedModalIfPresent(page);
-      await page.waitForTimeout(400);
     }
     return this.navigateIframeToPageId(page, pageUid);
   }
@@ -195,11 +195,10 @@ export class BaseTypo3Adapter implements Typo3Adapter {
     await createBtn.click();
     await listFrame.waitForLoadState("networkidle").catch(() => {});
     await assertNoSiteError(listFrame, null);
-    await page.waitForTimeout(500);
-
     // Find the signed edit[table][pid]=new link on the New Record page.
     // Tables with several record types (e.g. News on TYPO3 v14) hide these links in a collapsed group.
     const linkSel = `a[href*="edit%5B${table}%5D"], a[href*="edit[${table}]"]`;
+    await listFrame.locator(linkSel).first().waitFor({ state: "attached", timeout: 10000 }).catch(() => {});
     const allLinks = listFrame.locator(linkSel);
     if ((await allLinks.count()) === 0) {
       throw new Error(`Table "${table}" is not offered on the New Record page for PID ${pid}.`);
@@ -220,7 +219,7 @@ export class BaseTypo3Adapter implements Typo3Adapter {
         .first();
       if ((await toggle.count()) > 0) {
         await toggle.click({ timeout: 5000 }).catch(() => {});
-        await page.waitForTimeout(500);
+        await allLinks.first().waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
       }
       for (let i = 0; i < n; i++) {
         if (await allLinks.nth(i).isVisible().catch(() => false)) {
@@ -230,14 +229,14 @@ export class BaseTypo3Adapter implements Typo3Adapter {
       }
     }
     await link.click({ timeout: 10000 });
-    await listFrame.waitForLoadState("networkidle").catch(() => {});
-    await page.waitForTimeout(600);
+    await listFrame.waitForLoadState("domcontentloaded").catch(() => {});
 
     const iframeHandle = await page.waitForSelector(this.selectors.contentIframe, { timeout: 15000 });
     const formFrame = await iframeHandle.contentFrame();
     if (!formFrame) {
       throw new Error(`Could not access FormEngine iframe for table "${table}".`);
     }
+    await formFrame.locator(this.selectors.formSaveButton).first().waitFor({ state: "visible", timeout: 15000 });
     await assertNoSiteError(formFrame, null);
     return formFrame;
   }
@@ -249,7 +248,7 @@ export class BaseTypo3Adapter implements Typo3Adapter {
       return { opened: false, phpErrors: [] };
     }
     await nav.click({ timeout: 10000 });
-    await page.waitForTimeout(700);
+    await page.locator(this.selectors.contentIframe).first().waitFor({ state: "attached", timeout: 15000 }).catch(() => {});
     await this.dismissUnsavedModalIfPresent(page);
 
     const iframeHandle = await page.$(this.selectors.contentIframe);
@@ -263,50 +262,136 @@ export class BaseTypo3Adapter implements Typo3Adapter {
     return { opened: true, phpErrors };
   }
 
-  async openNewContentWizard(page: Page, contentFrame: Frame, ctype: string, wizardGroup?: string): Promise<Frame> {
-    const newBtn = contentFrame.locator(this.selectors.newContentButton).first();
+  private wizardItemSelector(ctype: string, wizardGroup?: string): string {
+    const ids = [ctype, wizardGroup ? wizardGroup + "_" + ctype : ""].filter(Boolean);
+    const parts = ids.flatMap((id) => [
+      `button.item[data-identifier="${id}"]`,
+      `button[data-identifier="${id}"]`,
+    ]);
+    parts.push(`button.item[data-identifier$="_${ctype}"]`, `button[data-identifier$="_${ctype}"]`);
+    return parts.join(", ");
+  }
+
+  private async findWizardItem(page: Page, ctype: string, wizardGroup?: string): Promise<Locator> {
+    const item = page.locator(this.wizardItemSelector(ctype, wizardGroup)).first();
+    if ((await item.count()) > 0) return item;
+    return page.locator(this.wizardItemSelector(ctype, wizardGroup)).first();
+  }
+
+  async readFormCType(formFrame: Frame): Promise<string | null> {
+    return formFrame.evaluate(() => {
+      const el = document.querySelector('[data-formengine-input-name$="[CType]"]') as HTMLInputElement | HTMLSelectElement | null;
+      return el ? el.value : null;
+    }).catch(() => null);
+  }
+
+  async collectFormEngineErrors(formFrame: Frame): Promise<string[]> {
+    const errors: string[] = [];
+    const errLoc = formFrame.locator(this.selectors.flashMessageError + ", .form-notice, .has-error .help-block, .t3js-form-validation-marker");
+    const errCount = await errLoc.count();
+    for (let i = 0; i < errCount; i++) {
+      const txt = (await errLoc.nth(i).textContent())?.trim();
+      if (txt) errors.push(txt.replace(/\s+/g, " "));
+    }
+    const fieldErrors = await formFrame.evaluate(() => {
+      const out: string[] = [];
+      for (const wrap of Array.from(document.querySelectorAll(".has-error, .form-wizards-element.has-error"))) {
+        const label = wrap.querySelector("label, .t3js-formengine-label")?.textContent?.trim();
+        const input = wrap.querySelector("[data-formengine-input-name]") as HTMLElement | null;
+        const name = input?.getAttribute("data-formengine-input-name") ?? "";
+        if (label || name) out.push((label || name) + " is invalid");
+      }
+      return out;
+    }).catch(() => [] as string[]);
+    errors.push(...fieldErrors);
+    return Array.from(new Set(errors.filter(Boolean)));
+  }
+
+  async ensureFormCType(formFrame: Frame, ctype: string): Promise<void> {
+    const actual = await this.readFormCType(formFrame);
+    if (actual === ctype) return;
+    const select = formFrame.locator('[data-formengine-input-name$="[CType]"]').first();
+    if ((await select.count()) === 0) {
+      throw new Error("The form did not show a CType field for " + ctype + (actual ? " (opened " + actual + ")" : "") + ".");
+    }
+    const tag = await select.evaluate((n) => n.tagName.toLowerCase()).catch(() => "");
+    if (tag === "select") {
+      await select.selectOption(ctype);
+    } else {
+      await select.evaluate((node, value) => {
+        const el = node as HTMLInputElement;
+        el.value = value;
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      }, ctype);
+    }
+    await this.confirmRefreshModal(formFrame.page());
+    await formFrame.locator(this.selectors.formSaveButton).first().waitFor({ state: "visible", timeout: 15000 }).catch(() => {});
+    const after = await this.readFormCType(formFrame);
+    if (after && after !== ctype) {
+      throw new Error("The form opened CType " + after + " instead of " + ctype + ".");
+    }
+  }
+
+  private async confirmRefreshModal(page: Page): Promise<void> {
+    const modal = page.locator("typo3-backend-modal .modal.show, .modal.show, typo3-backend-modal dialog[open]").first();
+    if ((await modal.count()) === 0 || !(await modal.isVisible().catch(() => false))) return;
+    const save = modal.locator('button[name="save"], button:has-text("Save and refresh"), button:has-text("OK")').first();
+    if ((await save.count()) > 0 && (await save.isVisible().catch(() => false))) {
+      await save.click({ timeout: 5000 }).catch(() => {});
+      await page.locator(this.selectors.contentIframe).first().waitFor({ state: "attached", timeout: 15000 }).catch(() => {});
+    }
+  }
+
+  async openNewContentWizard(page: Page, contentFrame: Frame, ctype: string, wizardGroup?: string, label?: string): Promise<Frame> {
+    await this.dismissUnsavedModalIfPresent(page);
+    await page.keyboard.press("Escape").catch(() => {});
+    // Backend layouts can put a restricted column first. Prefer the main content column.
+    const mainColBtn = contentFrame.locator('typo3-backend-new-content-element-wizard-button[url*="colPos=0"]').first();
+    const newBtn = (await mainColBtn.count()) ? mainColBtn : contentFrame.locator(this.selectors.newContentButton).first();
     await newBtn.waitFor({ state: "visible", timeout: 10000 });
     await newBtn.click();
-    await page.waitForTimeout(900);
+    await page.locator("typo3-backend-new-record-wizard").first().waitFor({ state: "visible", timeout: 15000 });
+    await page.locator(this.selectors.wizardItem).first().waitFor({ state: "visible", timeout: 15000 });
 
-    const findItem = () =>
-      page
-        .locator(
-          `button.item[data-identifier$="_${ctype}"], button.item[data-identifier="${ctype}"], button[data-identifier$="_${ctype}"], button[data-identifier="${ctype}"]`,
-        )
-        .first();
+    const clickGroup = async (group: string) => {
+      const groupTab = page.locator(`button.navigation-item[data-identifier="${group}"]`).first();
+      if ((await groupTab.count()) === 0) return false;
+      await groupTab.click();
+      // v14 renders only the selected category, so wait for that group's items, not any leftover item.
+      await page.locator(`button.item[data-identifier^="${group}_"]`).first().waitFor({ state: "attached", timeout: 8000 }).catch(() => {});
+      return true;
+    };
 
-    let item = findItem();
-    if ((await item.count()) === 0) {
-      if (wizardGroup) {
-        const groupTab = page
-          .locator(`button.navigation-item[data-identifier="${wizardGroup}"], button[data-identifier="${wizardGroup}"]`)
-          .first();
-        if (await groupTab.count()) {
-          await groupTab.click();
-          await page.waitForTimeout(400);
-        }
-      }
-      item = findItem();
+    if (wizardGroup) await clickGroup(wizardGroup);
+    let item = await this.findWizardItem(page, ctype, wizardGroup);
+    if ((await item.count()) === 0 && wizardGroup) {
+      await clickGroup(wizardGroup);
+      item = await this.findWizardItem(page, ctype, wizardGroup);
     }
 
     if ((await item.count()) === 0) {
       const tabs = page.locator(this.selectors.wizardTab);
       const tabCount = await tabs.count();
       for (let i = 0; i < tabCount; i++) {
+        const group = (await tabs.nth(i).getAttribute("data-identifier")) || "";
         await tabs.nth(i).click();
-        await page.waitForTimeout(250);
-        item = findItem();
+        if (group) {
+          await page.locator(`button.item[data-identifier^="${group}_"]`).first().waitFor({ state: "attached", timeout: 5000 }).catch(() => {});
+        }
+        item = await this.findWizardItem(page, ctype, wizardGroup);
         if ((await item.count()) > 0) break;
       }
     }
 
     if ((await item.count()) === 0) {
-      const searchBox = page.locator(this.selectors.wizardSearch).first();
+      const searchBox = page.locator('typo3-backend-new-record-wizard input[type="search"], typo3-backend-new-record-wizard input[name="search"], ' + this.selectors.wizardSearch).first();
       if (await searchBox.count()) {
-        await searchBox.fill(ctype);
-        await page.waitForTimeout(400);
-        item = findItem();
+        for (const query of [label, ctype].filter((q): q is string => Boolean(q))) {
+          await searchBox.fill(query);
+          await page.locator(this.wizardItemSelector(ctype, wizardGroup)).first().waitFor({ state: "attached", timeout: 4000 }).catch(() => {});
+          item = await this.findWizardItem(page, ctype, wizardGroup);
+          if ((await item.count()) > 0) break;
+        }
       }
     }
 
@@ -315,15 +400,14 @@ export class BaseTypo3Adapter implements Typo3Adapter {
     }
 
     await item.click();
-    await page.waitForTimeout(1200);
-
     const iframeHandle = await page.waitForSelector(this.selectors.contentIframe, { timeout: 15000 });
     const formFrame = await iframeHandle.contentFrame();
     if (!formFrame) {
       throw new Error("Could not access FormEngine iframe after selecting wizard item.");
     }
-    await formFrame.waitForLoadState("networkidle").catch(() => {});
+    await formFrame.locator(this.selectors.formSaveButton).first().waitFor({ state: "visible", timeout: 15000 });
     await assertNoSiteError(formFrame, null);
+    await this.ensureFormCType(formFrame, ctype);
     return formFrame;
   }
 
@@ -351,7 +435,7 @@ export class BaseTypo3Adapter implements Typo3Adapter {
           break;
         }
       }
-      if (!formFrame) await page.waitForTimeout(250);
+      if (!formFrame) await page.locator(this.selectors.contentIframe).first().waitFor({ state: "attached", timeout: 250 }).catch(() => {});
     }
     if (!formFrame) {
       for (const frame of page.frames()) await assertNoSiteError(frame, null);
@@ -359,14 +443,7 @@ export class BaseTypo3Adapter implements Typo3Adapter {
         page.frames().map((f) => { try { return new URL(f.url()).pathname; } catch { return f.url(); } }).join(", "));
     }
     await assertNoSiteError(formFrame, response);
-
-    const actual = await formFrame.evaluate(() => {
-      const el = document.querySelector('[data-formengine-input-name$="[CType]"]') as HTMLInputElement | HTMLSelectElement | null;
-      return el ? el.value : null;
-    }).catch(() => null);
-    if (actual !== null && actual !== ctype) {
-      throw new Error("The direct edit form opened CType " + actual + " instead of " + ctype + ".");
-    }
+    await this.ensureFormCType(formFrame, ctype);
     return formFrame;
   }
 
@@ -392,7 +469,7 @@ export class BaseTypo3Adapter implements Typo3Adapter {
             trigger?.click();
           }
         }).catch(() => {});
-        await formFrame.waitForTimeout(200);
+        await ckEditable.waitFor({ state: "visible", timeout: 3000 }).catch(() => {});
         if (await ckEditable.isVisible().catch(() => false)) {
           await ckEditable.click();
           await ckEditable.fill(String(value));
@@ -451,7 +528,7 @@ export class BaseTypo3Adapter implements Typo3Adapter {
       await el.selectOption(String(value)).catch(async () => {
         await el.selectOption({ index: 0 }).catch(() => {});
       });
-      await formFrame.waitForTimeout(400);
+      await this.confirmRefreshModal(formFrame.page());
       await this.dismissUnsavedModalIfPresent(formFrame.page());
       return true;
     }
@@ -472,7 +549,16 @@ export class BaseTypo3Adapter implements Typo3Adapter {
     const pluginTab = formFrame.locator('button[role="tab"]:has-text("Plugin"), a[role="tab"]:has-text("Plugin")').first();
     if (await pluginTab.count()) {
       await pluginTab.click().catch(() => {});
-      await formFrame.waitForTimeout(300);
+      await formFrame.locator(`[data-formengine-input-name*="[pi_flexform]"], [name*="[pi_flexform]"]`).first().waitFor({ state: "attached", timeout: 5000 }).catch(() => {});
+    }
+    const fieldSel = `[data-formengine-input-name*="[${fieldName}]"], [name*="[${fieldName.replace(/\./g, "\\.")}]"]`;
+    if ((await formFrame.locator(fieldSel).count()) === 0) {
+      const tabs = formFrame.locator('button[role="tab"], a[role="tab"]');
+      const tabCount = await tabs.count();
+      for (let i = 0; i < tabCount; i++) {
+        await tabs.nth(i).click().catch(() => {});
+        if ((await formFrame.locator(fieldSel).count()) > 0) break;
+      }
     }
 
     const escaped = fieldName.replace(/\./g, "\\.");
@@ -485,7 +571,7 @@ export class BaseTypo3Adapter implements Typo3Adapter {
     const tagName = await el.evaluate((n) => n.tagName.toLowerCase());
     if (tagName === "select") {
       await el.selectOption(String(value)).catch(() => {});
-      await formFrame.waitForTimeout(350);
+      await this.confirmRefreshModal(formFrame.page());
       await this.dismissUnsavedModalIfPresent(formFrame.page());
       return true;
     }
@@ -500,24 +586,28 @@ export class BaseTypo3Adapter implements Typo3Adapter {
   ): Promise<{ savedUid: number | null; flashErrors: string[]; phpErrors: string[] }> {
     const saveBtn = formFrame.locator(this.selectors.formSaveButton).first();
     await saveBtn.waitFor({ state: "visible", timeout: 10000 });
+    const escapedTable = table.replace(/[.*+?^$()|[\]\\]/g, "\\$&");
+    const savedUrl = new RegExp(`edit\\[${escapedTable}\\]\\[(\\d+)\\]=edit`);
+    // The Save button is already in the DOM, so waiting for it returns before TYPO3 finishes the POST.
+    const posted = formFrame.page().waitForResponse(
+      (res) => res.request().method() === "POST" && res.url().includes("/record/edit"),
+      { timeout: 15000 },
+    ).catch(() => null);
     await saveBtn.click();
-    await formFrame.waitForLoadState("networkidle").catch(() => {});
-    await formFrame.waitForTimeout(800);
+    await posted;
+    if (!savedUrl.test(decodeURIComponent(formFrame.url()))) {
+      await formFrame.waitForURL((url) => savedUrl.test(decodeURIComponent(url.toString())), { timeout: 15000 }).catch(() => null);
+    }
+    await formFrame.locator(this.selectors.formSaveButton + ", " + this.selectors.flashMessageError + ", .has-error").first().waitFor({ state: "attached", timeout: 15000 }).catch(() => {});
+    await formFrame.waitForLoadState("domcontentloaded").catch(() => {});
 
     await assertNoSiteError(formFrame, null);
     const phpErrors = await this.detectErrorsOnPage(formFrame);
-    const flashErrors: string[] = [];
-    const errLoc = formFrame.locator(this.selectors.flashMessageError);
-    const errCount = await errLoc.count();
-    for (let i = 0; i < errCount; i++) {
-      const txt = (await errLoc.nth(i).textContent())?.trim();
-      if (txt) flashErrors.push(txt);
-    }
+    const flashErrors = await this.collectFormEngineErrors(formFrame);
 
     let savedUid: number | null = null;
     const url = decodeURIComponent(formFrame.url());
-    const escapedTable = table.replace(/[.*+?^$()|[\]\\]/g, "\\$&");
-    const m = url.match(new RegExp(`edit\\[${escapedTable}\\]\\[(\\d+)\\]=edit`));
+    const m = url.match(savedUrl);
     if (m) {
       savedUid = Number(m[1]);
     } else {
@@ -537,10 +627,8 @@ export class BaseTypo3Adapter implements Typo3Adapter {
     const closeBtn = formFrame.locator(this.selectors.formCloseButton).first();
     if (await closeBtn.count()) {
       await closeBtn.click({ timeout: 5000 }).catch(() => {});
-      await formFrame.waitForTimeout(400);
       await this.dismissUnsavedModalIfPresent(formFrame.page()).catch(() => {});
-      await formFrame.waitForLoadState("networkidle").catch(() => {});
-      await formFrame.waitForTimeout(500);
+      await formFrame.locator(this.selectors.newContentButton + ", " + this.selectors.ceCard).first().waitFor({ state: "attached", timeout: 10000 }).catch(() => {});
     }
   }
 

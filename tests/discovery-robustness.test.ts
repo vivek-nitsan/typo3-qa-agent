@@ -85,9 +85,9 @@ test("describeDiscovery reports unknown instead of zero for undetected inventori
   assert.equal(describeDiscovery(discovery), "TYPO3 unknown (ui-fallback) | unknown CEs, unknown plugins, 0 record tables, 1 modules");
 });
 
-test("CLI failure hints explain missing DDEV project and missing extension", () => {
+test("CLI failure hints explain missing DDEV project and helper CLI problems", () => {
   assert.match(explainCliFailure("Failed to exec command: could not find a project in /x", "ddev exec vendor/bin/typo3"), /QA_PROJECT_DIR/);
-  assert.match(explainCliFailure('Command "qa:discover" is not defined.', "vendor/bin/typo3"), /install-extension/);
+  assert.match(explainCliFailure('Command "qa:discover" is not defined.', "vendor/bin/typo3"), /PHP helper/);
 });
 
 test("ddevProjectMissing detects running outside a DDEV project", () => {

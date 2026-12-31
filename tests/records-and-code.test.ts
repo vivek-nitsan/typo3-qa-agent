@@ -104,6 +104,8 @@ test("parseInfectionJsonLog extracts MSI, covered MSI, and top escaped mutants",
 
 test("runCodeCheck skips cleanly with install hints when tools or Tests/ are missing", () => {
   const tmp = mkdtempSync(join(tmpdir(), "qa-code-skip-"));
+  const oldPath = process.env.PATH;
+  process.env.PATH = "/usr/bin:/bin";
   try {
     mkdirSync(join(tmp, "Classes"));
     const res = runCodeCheck({ extensionPath: tmp, disableCoverageCheckForTest: true });
@@ -112,6 +114,7 @@ test("runCodeCheck skips cleanly with install hints when tools or Tests/ are mis
     assert.equal(res.phpunit.status, "skipped");
     assert.equal(res.infection.status, "skipped");
   } finally {
+    process.env.PATH = oldPath;
     rmSync(tmp, { recursive: true, force: true });
   }
 });

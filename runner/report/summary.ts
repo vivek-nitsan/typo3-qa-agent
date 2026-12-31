@@ -124,12 +124,12 @@ export async function writeClientSummary(options: SummaryOptions): Promise<{ htm
 
   const html = `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><title>${isCompare ? t.compareTitle : t.title}</title>
 <style>
-  body { font: 14px/1.5 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1f2430; max-width: 760px; margin: 32px auto; padding: 0 20px; }
-  h1 { font-size: 24px; margin-bottom: 4px; } h2 { font-size: 17px; margin-top: 24px; }
+  body { font: 15px/1.55 "Segoe UI", -apple-system, Roboto, Helvetica, Arial, sans-serif; color: #172033; max-width: 760px; margin: 32px auto; padding: 0 20px 40px; background: #f3f5f8; }
+  h1 { font-size: 26px; margin-bottom: 4px; letter-spacing: -.03em; } h2 { font-size: 17px; margin-top: 24px; }
   .meta { color: #667085; } .client { font-weight: 600; }
-  .box { border-radius: 8px; padding: 12px 14px; margin: 16px 0; }
+  .box { border-radius: 12px; padding: 14px 16px; margin: 16px 0; background: #fff; }
   .good { background: #eaf7ee; border: 1px solid #b7e1c2; } .bad { background: #fdeeee; border: 1px solid #f2bcbc; }
-  li { margin: 3px 0; }
+  li { margin: 4px 0; }
 </style></head><body>
 ${client ? `<p class="client">${t.forClient} ${esc(client)}</p>` : ""}
 <p class="meta">${t.date}: ${esc(date)}</p>
