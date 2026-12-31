@@ -128,12 +128,16 @@ final class PageAvailability
         $controller = GeneralUtility::makeInstance(NewContentElementController::class);
         foreach (['id' => $pid, 'uid_pid' => $pid, 'pageInfo' => ['uid' => $pid, 'doktype' => 1], 'colPos' => 0] as $name => $value) {
             $property = new ReflectionProperty(NewContentElementController::class, $name);
+            if (PHP_VERSION_ID < 80100) {
             $property->setAccessible(true);
+        }
             $property->setValue($controller, $value);
         }
         $request = (new ServerRequest('https://localhost/typo3/'))->withQueryParams(['id' => $pid, 'colPos' => 0]);
         $method = new \ReflectionMethod(NewContentElementController::class, 'getWizards');
-        $method->setAccessible(true);
+        if (PHP_VERSION_ID < 80100) {
+            $method->setAccessible(true);
+        }
         $items = $method->getNumberOfRequiredParameters() > 0
             ? $method->invoke($controller, $request)
             : $method->invoke($controller);
