@@ -1,0 +1,36 @@
+services:
+  _defaults:
+    autowire: true
+    autoconfigure: true
+    public: false
+
+  Nitsan\QaAgent\:
+    resource: '../Classes/*'
+
+  Nitsan\QaAgent\Command\DiscoverCommand:
+    tags:
+      - name: console.command
+        command: 'qa:discover'
+        description: 'Export TYPO3 version, sites, CTypes, plugins, FlexForms, extensions, modules and optional user permissions as JSON'
+        schedulable: false
+
+  Nitsan\QaAgent\Command\FixtureCommand:
+    tags:
+      - name: console.command
+        command: 'qa:fixture'
+        description: 'Create or inspect tagged QA records via DataHandler'
+        schedulable: false
+
+  Nitsan\QaAgent\Command\CleanupCommand:
+    tags:
+      - name: console.command
+        command: 'qa:cleanup'
+        description: 'Delete only QA records tagged with a specific runId via DataHandler'
+        schedulable: false
+
+  Nitsan\QaAgent\Command\UserCommand:
+    tags:
+      - name: console.command
+        command: 'qa:user'
+        description: 'Create a QA backend user (admin or editor) if it does not exist'
+        schedulable: false

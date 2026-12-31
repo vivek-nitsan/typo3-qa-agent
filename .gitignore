@@ -1,0 +1,17 @@
+node_modules/
+.env
+.env.*
+!.env.example
+qa-reports/
+qa-artifacts/
+playwright-report/
+test-results/
+vendor/
+NOTES-dev.md
+*.log
+.DS_Store
+
+# Companion typo3-testing skill installed on demand (dependency, not vendored)
+.agents/
+.cursor/skills/typo3-testing
+skills-lock.json
