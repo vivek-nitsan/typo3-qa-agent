@@ -66,7 +66,7 @@ function buildPositiveFields(ce: ContentElementDef, suffix: string): Record<stri
   if (ce.ctype === "table" && !fields.bodytext) {
     fields.bodytext = `Column A|Column B\nQA Value ${suffix}|OK`;
   }
-  if (ce.ctype === "html" && !fields.bodytext) {
+  if (ce.ctype === "html") {
     fields.bodytext = `<div class="qa-html-block">QA HTML Block ${suffix}</div>`;
   }
   return fields;
@@ -111,7 +111,8 @@ export function generateTestPlanWithRules(
 
   // 2. Select content elements
   let selectedCEs: ContentElementDef[] = [];
-  if (!wantsPluginsOnly && !wantsNews) {
+  const wantsCEsExplicitly = lower.includes("content element") || lower.includes("ce") || /\b(text|header|bullets|table|html)\b/.test(lower);
+  if (!wantsPluginsOnly && (!wantsNews || wantsCEsExplicitly)) {
     if (wantsCustomOnly) {
       selectedCEs = discovery.contentElements.filter((c) => c.isCustom);
     } else {
@@ -144,7 +145,9 @@ export function generateTestPlanWithRules(
     if (cases.length >= maxCases - 2) break;
     const suffix = `${ce.ctype}-${idx}`;
     const fields = buildPositiveFields(ce, suffix);
-    const expectedText = [String(fields.header)];
+    const expectedText = ce.ctype === "html"
+      ? [`QA HTML Block ${suffix}`]
+      : [String(fields.header)];
     if (typeof fields.bodytext === "string" && ce.ctype !== "html" && ce.ctype !== "table") {
       expectedText.push(fields.bodytext.split("\n")[0].slice(0, 40));
     }

@@ -78,11 +78,24 @@ export class BaseTypo3Adapter implements Typo3Adapter {
     }
   }
 
+  async dismissUnsavedModalIfPresent(page: Page): Promise<void> {
+    const discardBtn = page
+      .locator('typo3-backend-modal button:has-text("Discard"), typo3-backend-modal button[name="no"], .modal.show button:has-text("Discard")')
+      .first();
+    if (await discardBtn.count()) {
+      await discardBtn.click().catch(() => {});
+      await page.waitForTimeout(400);
+    }
+  }
+
   async openPageModule(page: Page, pageUid: number): Promise<Frame> {
+    await this.dismissUnsavedModalIfPresent(page);
     const navBtn = page.locator(this.selectors.pageModuleNav).first();
     if (await navBtn.count()) {
       await navBtn.click();
-      await page.waitForTimeout(1000);
+      await page.waitForTimeout(600);
+      await this.dismissUnsavedModalIfPresent(page);
+      await page.waitForTimeout(500);
     }
 
     const iframeHandle = await page.waitForSelector(this.selectors.contentIframe, { timeout: 15000 });
@@ -168,12 +181,18 @@ export class BaseTypo3Adapter implements Typo3Adapter {
   }
 
   async fillFormField(formFrame: Frame, fieldName: string, value: string | number | boolean): Promise<boolean> {
-    // 1. Handle CKEditor 5 rich text bodytext
+    // 1. Handle CKEditor 5 rich text & CodeMirror (t3editor) bodytext
     if (fieldName === "bodytext") {
       const ckEditable = formFrame.locator("typo3-rte-ckeditor-ckeditor5 .ck-editor__editable, .ck-editor__editable").first();
       if (await ckEditable.count()) {
         await ckEditable.click();
         await ckEditable.fill(String(value));
+        return true;
+      }
+      const cmContent = formFrame.locator("typo3-t3editor-codemirror .cm-content[contenteditable='true'], .cm-content[contenteditable='true']").first();
+      if (await cmContent.count()) {
+        await cmContent.click();
+        await cmContent.fill(String(value));
         return true;
       }
     }
@@ -182,7 +201,7 @@ export class BaseTypo3Adapter implements Typo3Adapter {
     const feSelector = `[data-formengine-input-name*="[${fieldName}]"]`;
     let el = formFrame.locator(feSelector).first();
     if ((await el.count()) === 0) {
-      el = formFrame.locator(`[name*="[${fieldName}]"]:not([type="hidden"])`).first();
+      el = formFrame.locator(`input[name*="[${fieldName}]"]:not([type="hidden"]), textarea[name*="[${fieldName}]"], select[name*="[${fieldName}]"]`).first();
     }
     if ((await el.count()) === 0) {
       return false;
