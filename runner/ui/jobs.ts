@@ -15,6 +15,8 @@ export interface JobRequest {
   all?: boolean;
   /** Quick button: content_elements | plugins | records */
   scope?: string;
+  /** Items ticked in the dashboard picker. */
+  items?: string[];
   compareMode?: "staging-live" | "upgrade";
   retestDir?: string;
   codePath?: string;
@@ -25,6 +27,8 @@ export interface PlannedCase {
   name: string;
   targetType: string;
   skipReason?: string;
+  extension?: string;
+  source?: string;
 }
 
 export interface Job extends JobRequest {
@@ -207,25 +211,44 @@ export async function prepareJob(req: JobRequest): Promise<Job> {
   mkdirSync(work, { recursive: true });
   const discoveryFile = join(work, "discovery.json");
   const planFile = join(work, "plan.json");
-  let code = await runCli(job, ["discover", "--out", discoveryFile]);
+  const selected = Array.isArray(req.items);
+  const cached = join(projectDir, ".qa-agent", "discovery.json");
+  let code = 0;
+  if (selected) {
+    if (!req.items!.length) throw new Error("Select at least one item.");
+    if (!["content_elements", "plugins", "records"].includes(req.scope ?? "")) throw new Error("Unknown group.");
+    if (!existsSync(cached)) code = await runCli(job, ["discover", "--out", cached]);
+    if (code === 0 && existsSync(cached)) writeFileSync(discoveryFile, readFileSync(cached));
+  } else {
+    code = await runCli(job, ["discover", "--out", discoveryFile]);
+  }
   if (code !== 0 || !existsSync(discoveryFile)) {
     job.status = "failed";
     job.error = "Discovery failed. Check the log.";
     return job;
   }
-  const { instruction, all } = instructionFor(req, env);
+  const initial = instructionFor(req, env);
+  const all = initial.all;
+  const instruction = selected
+    ? ({ content_elements: "Content elements", plugins: "Plugins", records: "Records" } as Record<string, string>)[req.scope ?? ""] + ": selected " + (req.items ?? []).length + " item(s)"
+    : initial.instruction;
   job.instruction = instruction;
   const planArgs = ["plan", "-d", discoveryFile, "-i", instruction, "-o", planFile];
   if (all) planArgs.push("--all");
   if (env.QA_MAX_CASES) planArgs.push("--max-cases", env.QA_MAX_CASES);
+  if (selected) {
+    const selectionFile = join(work, "selection.json");
+    writeFileSync(selectionFile, JSON.stringify({ scope: req.scope, items: req.items }), "utf8");
+    planArgs.push("--selection", selectionFile);
+  }
   code = await runCli(job, planArgs);
   if (code !== 0 || !existsSync(planFile)) {
     job.status = "failed";
     job.error = "Planning failed. Check the log.";
     return job;
   }
-  const plan = JSON.parse(readFileSync(planFile, "utf8")) as { testCases: { id: string; name: string; targetType: string; skipReason?: string }[]; aiProvider?: string };
-  job.cases = plan.testCases.map((c) => ({ id: c.id, name: c.name, targetType: c.targetType, skipReason: c.skipReason }));
+  const plan = JSON.parse(readFileSync(planFile, "utf8")) as { testCases: PlannedCase[]; aiProvider?: string };
+  job.cases = plan.testCases.map((c) => ({ id: c.id, name: c.name, targetType: c.targetType, skipReason: c.skipReason, extension: c.extension, source: c.source }));
   job.planFile = planFile;
   job.discoveryFile = discoveryFile;
   job.status = "planned";

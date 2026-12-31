@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.0
+
+- Content elements, Plugins and Records open a picker before planning: items are grouped by extension and tagged Core, Third-party or Custom, with filters, search, group selection and the last choice remembered per project.
+- Planned checklists are grouped by extension; instructions support "core", "custom", "third-party"/"TER" and extension keys. Discovery shows the same source tags.
+- Dashboard discovery now uses the selected project's settings, like test runs do.
+
 ## 2.1.2
 
 - Local https sites (DDEV/mkcert, e.g. *.ddev.site) now work in Test connection and compare: the local mkcert CA is trusted automatically, and local hosts accept dev certificates.

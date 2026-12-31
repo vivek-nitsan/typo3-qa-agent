@@ -160,6 +160,24 @@ export async function startUiServer(options: UiServerOptions) {
         return json(res, 200, { results: await testConnections(settings) });
       }
 
+      if (p === "/api/picker") {
+        if (!project) return json(res, 400, { errors: ["Add a project first."] });
+        const file = join(project, ".qa-agent", "picker.json");
+        let saved: Record<string, unknown> = {};
+        try { if (existsSync(file)) saved = JSON.parse(readFileSync(file, "utf8")); } catch { saved = {}; }
+        if (req.method === "GET") return json(res, 200, saved);
+        if (req.method === "POST") {
+          const body = await readBody(req);
+          const scope = String(body.scope ?? "");
+          if (!["content_elements", "plugins", "records"].includes(scope)) return json(res, 400, { errors: ["Unknown group."] });
+          const strings = (v: unknown) => Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+          saved[scope] = { filters: strings(body.filters), selected: strings(body.selected), search: typeof body.search === "string" ? body.search : "" };
+          const fs = await import("node:fs");
+          fs.mkdirSync(join(project, ".qa-agent"), { recursive: true });
+          fs.writeFileSync(file, JSON.stringify(saved, null, 2));
+          return json(res, 200, { ok: true });
+        }
+      }
       if (p === "/api/plan" && req.method === "POST") {
         const body = await readBody(req);
         const target = typeof body.projectDir === "string" && body.projectDir ? resolve(body.projectDir) : project;
@@ -243,14 +261,25 @@ export async function startUiServer(options: UiServerOptions) {
       if (p === "/api/discovery" && req.method === "GET") {
         if (!project) return json(res, 400, { errors: ["Add a project first."] });
         const file = join(project, ".qa-agent", "discovery.json");
-        const refresh = url.searchParams.get("refresh") === "1";
+        let refresh = url.searchParams.get("refresh") === "1";
+        if (!refresh && existsSync(file)) {
+          try {
+            const cached = JSON.parse(readFileSync(file, "utf8"));
+            const items = [...(cached.contentElements ?? []), ...(cached.plugins ?? [])];
+            if (items.length && !items.some((x: { extension?: string }) => x.extension)) refresh = true;
+          } catch { refresh = true; }
+        }
         if (refresh || !existsSync(file)) {
           const { spawnSync } = await import("node:child_process");
           const root = resolve(__dirnameSafe(), "../..");
           const tsx = join(root, "node_modules", "tsx", "dist", "cli.mjs");
-          const env = { ...process.env, QA_ENV_FILE: join(project, ".qa-agent", ".env"), QA_PROJECT_DIR: project };
+          const inherited = { ...process.env };
+          for (const k of Object.keys(inherited)) {
+            if (/^QA_(BE_|EDITOR_|BASE_URL|TYPO3_CLI|PROJECT_DIR|MODE|.*_URL|.*HTTP_)/.test(k)) delete inherited[k];
+          }
+          const env = { ...inherited, QA_ENV_FILE: join(project, ".qa-agent", ".env"), QA_PROJECT_DIR: project };
           const r = spawnSync(process.execPath, [tsx, join(root, "runner", "cli.ts"), "discover", "--out", file], { cwd: project, env, encoding: "utf8", timeout: 300000 });
-          if (!existsSync(file)) return json(res, 500, { errors: ["Discovery failed.", (r.stderr ?? "").slice(-500)] });
+          if (r.status !== 0 || !existsSync(file)) return json(res, 500, { errors: ["Discovery failed.", (r.stderr ?? "").slice(-500)] });
         }
         return json(res, 200, { discovery: JSON.parse(readFileSync(file, "utf8")), updatedAt: statSync(file).mtime.toISOString() });
       }

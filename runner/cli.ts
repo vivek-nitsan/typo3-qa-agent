@@ -459,6 +459,7 @@ program
   .option("--from-file <file>", "Load and validate a TestPlan JSON written by host agent or human")
   .option("--force-hidden", "Plan hidden but allowed content elements through the record edit form")
   .option("--max-cases <n>", "Maximum test cases for rule-based planner")
+  .option("--selection <file>", "JSON file with the dashboard selection: { scope, items }")
   .option("-o, --out <file>", "Output TestPlan JSON path", "qa-reports/plan.json")
   .action(async (opts) => {
     const config = loadConfig({ ...(opts.provider ? { aiProvider: opts.provider } : {}), ...(opts.forceHidden ? { forceHidden: true } : {}) });
@@ -467,6 +468,7 @@ program
       : ((): Discovery => { const r = parseDiscoveryLenient(JSON.parse(readFileSync(resolve(opts.discover), "utf8"))); logDiscoveryWarnings(r.warnings); return r.discovery; })();
     const outFile = resolve(opts.out);
     const plan = await runPlan({
+      selection: opts.selection ? JSON.parse(readFileSync(resolve(opts.selection), "utf8")) : undefined,
       discovery,
       instruction: opts.instruction,
       config,

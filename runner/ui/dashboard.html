@@ -62,6 +62,14 @@
   .side h4 { margin:0 0 4px; font-size:13px; color:var(--muted); font-weight:500; }
   details summary { cursor:pointer; color:var(--muted); }
   @media (max-width:700px){ .row, .row3, .side { grid-template-columns:1fr; } }
+  .src { display:inline-block; padding:0 7px; border-radius:999px; font-size:11px; line-height:18px; border:1px solid var(--line); color:var(--muted); font-weight:400; white-space:nowrap; }
+  .src.core { color:#1d4ed8; border-color:#93c5fd; background:#eff6ff; }
+  .src.third-party { color:#92400e; border-color:#fcd34d; background:#fffbeb; }
+  .src.custom { color:#6d28d9; border-color:#c4b5fd; background:#f5f3ff; }
+  .group-head { display:flex; align-items:center; gap:8px; margin:14px 0 4px; flex-wrap:wrap; }
+  .group-head .actions { margin:0 0 0 auto; }
+  .group-head button { padding:2px 9px; font-size:12px; }
+  [data-source-filter].on { background:var(--accent); border-color:var(--accent); color:#fff; }
 </style>
 </head>
 <body>
@@ -199,6 +207,18 @@
       </div>
       <div class="errors" id="runError"></div>
     </div>
+<div class="card hidden" id="pickerCard">
+  <h2 id="pickerTitle">Choose items</h2>
+  <div class="actions" style="margin-top:0">
+    <button type="button" data-source-filter="core">Core</button>
+    <button type="button" data-source-filter="third-party">Third-party</button>
+    <button type="button" data-source-filter="custom">Custom</button>
+    <input type="text" id="pickerSearch" placeholder="Search items or extensions" style="max-width:320px;flex:1">
+  </div>
+  <div class="actions"><button type="button" id="pickerAll">Select all</button><button type="button" id="pickerNone">Select none</button><span class="spacer" style="flex:1"></span><span class="muted" id="pickerCount"></span></div>
+  <div id="pickerList"></div>
+  <div class="actions"><button type="button" class="primary" id="pickerPlan">Plan selected</button><button type="button" id="pickerCancel">Cancel</button><button type="button" id="pickerRefresh">Refresh discovery</button></div>
+</div>
     <div class="card hidden" id="planCard">
       <h2>Planned checklist</h2>
       <div class="muted" id="planInfo"></div>
@@ -407,6 +427,7 @@ $("testBtn").onclick = async () => {
 let pending = null;
 async function plan(req) {
   $("runError").textContent = "";
+  if (!req.items) $("pickerCard").classList.add("hidden");
   $("planCard").classList.add("hidden");
   $("progressCard").classList.add("hidden");
   $("planBtn").disabled = true;
@@ -418,17 +439,131 @@ async function plan(req) {
   if (currentJob.kind !== "test" && currentJob.kind !== "retest") { startRun([]); return; }
   $("planCard").classList.remove("hidden");
   $("planInfo").textContent = currentJob.cases.length + " case(s). Untick what you do not want to run.";
-  $("planList").innerHTML = currentJob.cases.map((c) => `<label class="case"><input type="checkbox" data-case="${esc(c.id)}" checked> <span>${esc(c.name)}</span> <span class="muted">${esc(c.targetType)}${c.skipReason ? " · " + esc(c.skipReason) : ""}</span></label>`).join("") || '<div class="muted">Nothing planned. Try another instruction.</div>';
+  const groups = groupByExtension(currentJob.cases);
+  $("planList").innerHTML = groups.map((g, i) => groupHead(g, i, "data-plan") + g.items.map((c) =>
+    '<label class="case"><input type="checkbox" data-group="' + i + '" data-case="' + esc(c.id) + '" checked> <span>' + esc(c.name) + '</span> <span class="muted">' + esc(c.targetType) + (c.skipReason ? " · " + esc(c.skipReason) : "") + '</span></label>'
+  ).join("")).join("") || '<div class="muted">Nothing planned. Try another instruction.</div>';
+  $("planList").querySelectorAll("[data-plan]").forEach((b) => (b.onclick = () => {
+    $("planList").querySelectorAll("[data-case]").forEach((c) => { if (c.dataset.group === b.dataset.index) c.checked = b.dataset.plan === "all"; });
+  }));
 }
 $("planBtn").onclick = () => plan({ kind: "test", instruction: $("instruction").value });
 document.querySelectorAll("[data-quick]").forEach((b) => (b.onclick = () => {
   const q = b.dataset.quick;
   if (q === "all") plan({ kind: "test", all: true });
-  else if (["content_elements", "plugins", "records"].includes(q)) plan({ kind: "test", scope: q });
+  else if (["content_elements", "plugins", "records"].includes(q)) openPicker(q);
   else if (q === "staging-live" || q === "upgrade") plan({ kind: "compare", compareMode: q });
   else if (q === "code") plan({ kind: "code" });
   else if (q === "retest") retestLatest();
 }));
+const SOURCE_LABELS = { core: "Core", "third-party": "Third-party", custom: "Custom", unknown: "Unknown" };
+function sourceTag(source) { const k = SOURCE_LABELS[source] ? source : "unknown"; return '<span class="src ' + k + '">' + SOURCE_LABELS[k] + '</span>'; }
+function groupByExtension(items) {
+  const map = new Map();
+  for (const it of items) {
+    const key = it.extension || "unknown";
+    if (!map.has(key)) map.set(key, { extension: key, source: it.source || "unknown", items: [] });
+    map.get(key).items.push(it);
+  }
+  const order = { core: 0, "third-party": 1, custom: 2, unknown: 3 };
+  return [...map.values()].sort((a, b) => (order[a.source] ?? 3) - (order[b.source] ?? 3) || a.extension.localeCompare(b.extension));
+}
+function groupHead(g, i, attr) {
+  return '<div class="group-head"><b>' + esc(g.extension) + '</b>' + sourceTag(g.source) + '<span class="muted">' + g.items.length + '</span><div class="actions"><button type="button" ' + attr + '="all" data-index="' + i + '">Select all</button><button type="button" ' + attr + '="none" data-index="' + i + '">Select none</button></div></div>';
+}
+
+let picker = null;
+let pickerSave = Promise.resolve();
+function pickerVisible() {
+  const q = picker.search.trim().toLowerCase();
+  return picker.items.filter((it) =>
+    (!picker.filters.length || picker.filters.includes(it.source)) &&
+    (!q || (it.id + " " + it.label + " " + it.extension).toLowerCase().includes(q)));
+}
+function savePicker() {
+  const body = { scope: picker.scope, filters: [...picker.filters], selected: [...picker.selected], search: picker.search };
+  const project = picker.project;
+  pickerSave = pickerSave.then(() => api("/api/picker", body, project)).catch(() => undefined);
+}
+async function openPicker(scope, refresh = false) {
+  $("runError").textContent = "";
+  $("planCard").classList.add("hidden");
+  $("progressCard").classList.add("hidden");
+  $("pickerCard").classList.remove("hidden");
+  const titles = { content_elements: "Content elements", plugins: "Plugins", records: "Records" };
+  $("pickerTitle").textContent = "Choose " + titles[scope].toLowerCase();
+  $("pickerList").innerHTML = '<div class="muted">Loading discovered items…</div>';
+  $("pickerPlan").disabled = true;
+  const project = projects.active;
+  await pickerSave;
+  const [r, saved] = await Promise.all([api("/api/discovery" + (refresh ? "?refresh=1" : ""), undefined, project), api("/api/picker", undefined, project)]);
+  if (r.status !== 200) {
+    $("pickerList").innerHTML = "";
+    $("runError").textContent = (r.data.errors || ["Discovery failed"]).join(" ");
+    return;
+  }
+  const d = r.data.discovery;
+  const pluginTypes = new Set((d.plugins || []).filter((x) => !x.listType).map((x) => x.ctype));
+  const raw = scope === "plugins" ? (d.plugins || []) : scope === "records" ? (d.recordTables || []) : (d.contentElements || []).filter((c) => c.ctype !== "div" && !pluginTypes.has(c.ctype));
+  const items = raw.map((x) => ({
+    id: scope === "plugins" ? x.identifier : scope === "records" ? x.table : x.ctype,
+    label: (scope === "records" ? x.title : x.label) || "",
+    extension: x.extension || "unknown",
+    source: x.source || "unknown",
+    unavailable: x.availableInWizard === false || x.allowedOnPage === false,
+  }));
+  const last = saved.status === 200 ? saved.data[scope] : null;
+  const filters = last && Array.isArray(last.filters) ? last.filters : [];
+  picker = {
+    scope, project, items, filters,
+    search: last && typeof last.search === "string" ? last.search : "",
+    selected: new Set(last && Array.isArray(last.selected)
+      ? last.selected.filter((id) => items.some((it) => it.id === id))
+      : items.filter((it) => filters.includes(it.source)).map((it) => it.id)),
+  };
+  $("pickerSearch").value = picker.search;
+  renderPicker();
+}
+function renderPicker() {
+  if (!picker) return;
+  document.querySelectorAll("[data-source-filter]").forEach((b) => b.classList.toggle("on", picker.filters.includes(b.dataset.sourceFilter)));
+  const groups = groupByExtension(pickerVisible());
+  $("pickerList").innerHTML = groups.map((g, i) =>
+    groupHead(g, i, "data-pickgroup") + g.items.map((it) =>
+      '<label class="case"><input type="checkbox" data-pick="' + esc(it.id) + '" ' + (picker.selected.has(it.id) ? "checked" : "") + '> <span>' + esc(it.label || it.id) + '</span> <span class="muted">' + esc(it.id) + '</span>' + (it.unavailable ? ' <span class="warn">not available on QA page</span>' : '') + ' <span style="margin-left:auto">' + sourceTag(it.source) + '</span></label>'
+    ).join("")
+  ).join("") || '<div class="muted" style="margin-top:12px">No matching items.</div>';
+  $("pickerCount").textContent = picker.selected.size + " of " + picker.items.length + " selected" + (picker.selected.size ? "" : " · choose a filter or tick items");
+  $("pickerPlan").disabled = picker.selected.size === 0;
+  $("pickerList").querySelectorAll("[data-pick]").forEach((c) => (c.onchange = () => {
+    if (c.checked) picker.selected.add(c.dataset.pick); else picker.selected.delete(c.dataset.pick);
+    changed();
+  }));
+  $("pickerList").querySelectorAll("[data-pickgroup]").forEach((b) => (b.onclick = () => {
+    for (const it of groups[Number(b.dataset.index)].items) {
+      if (b.dataset.pickgroup === "all") picker.selected.add(it.id); else picker.selected.delete(it.id);
+    }
+    changed();
+  }));
+}
+function changed() { savePicker(); renderPicker(); }
+document.querySelectorAll("[data-source-filter]").forEach((b) => (b.onclick = () => {
+  if (!picker) return;
+  const f = b.dataset.sourceFilter;
+  picker.filters = picker.filters.includes(f) ? picker.filters.filter((x) => x !== f) : [...picker.filters, f];
+  picker.selected = new Set(picker.items.filter((it) => picker.filters.includes(it.source)).map((it) => it.id));
+  changed();
+}));
+$("pickerSearch").oninput = () => { if (!picker) return; picker.search = $("pickerSearch").value; changed(); };
+$("pickerAll").onclick = () => { if (!picker) return; pickerVisible().forEach((it) => picker.selected.add(it.id)); changed(); };
+$("pickerNone").onclick = () => { if (!picker) return; picker.selected.clear(); changed(); };
+$("pickerCancel").onclick = () => { $("pickerCard").classList.add("hidden"); picker = null; };
+$("pickerRefresh").onclick = () => { if (picker) openPicker(picker.scope, true); };
+$("pickerPlan").onclick = () => {
+  if (!picker || !picker.selected.size) return;
+  plan({ kind: "test", scope: picker.scope, items: picker.items.filter((it) => picker.selected.has(it.id)).map((it) => it.id) });
+};
+
 async function retestLatest(dir) {
   if (!dir) {
     const r = await api("/api/reports");
@@ -552,13 +687,13 @@ async function loadDiscovery(refresh) {
   const d = r.data.discovery;
   $("discInfo").textContent = `TYPO3 ${d.typo3Version || ""} · updated ${fmtDate(r.data.updatedAt)} · click an item to test it`;
   const hidden = new Set(((d.availability && (d.availability.hiddenCTypes || d.availability.hidden)) || []).map((x) => (typeof x === "string" ? x : x.ctype)));
-  const group = (title, items, label, instruction) => `<h3>${title} (${items.length})</h3><div class="chips">` + items.map((it) => `<button class="chip" data-instr="${esc(instruction(it))}">${esc(label(it))}${hidden.has(it.ctype) ? ' <span class="warn">hidden</span>' : ""}</button>`).join("") + "</div>";
+  const group = (title, items, label, instruction) => `<h3>${title} (${items.length})</h3><div class="chips">` + items.map((it) => `<button class="chip" data-instr="${esc(instruction(it))}">${esc(label(it))} ${it.source ? sourceTag(it.source) : ""}${hidden.has(it.ctype) ? ' <span class="warn">hidden</span>' : ""}</button>`).join("") + "</div>";
   let html = "";
   html += group("Content elements", d.contentElements || [], (c) => `${c.label || c.ctype} (${c.ctype})`, (c) => `test ${c.ctype} content element`);
   html += group("Plugins", d.plugins || [], (c) => `${c.label || c.identifier} (${c.identifier})`, (c) => `test plugin ${c.identifier}`);
   html += group("Record tables", d.recordTables || [], (c) => `${c.label || c.table} (${c.table})`, (c) => `test ${c.table} records`);
   html += group("Backend modules", d.modules || [], (c) => c.title || c.identifier, (c) => `test module ${c.identifier}`);
-  html += `<h3>Extensions (${(d.extensions || []).length})</h3><div class="chips">` + (d.extensions || []).map((e) => `<span class="chip" style="cursor:default">${esc(e.key)}${e.version ? " " + esc(e.version) : ""}</span>`).join("") + "</div>";
+  html += `<h3>Extensions (${(d.extensions || []).length})</h3><div class="chips">` + (d.extensions || []).map((e) => `<span class="chip" style="cursor:default">${esc(e.key)}${e.version ? " " + esc(e.version) : ""} ${e.source ? sourceTag(e.source) : ""}</span>`).join("") + "</div>";
   const hid = Array.from(hidden);
   html += `<h3>Hidden on the QA page (${hid.length})</h3><div class="chips">` + (hid.map((h) => `<span class="chip" style="cursor:default">${esc(h)}</span>`).join("") || '<span class="muted">None</span>') + "</div>";
   $("discBody").innerHTML = html;

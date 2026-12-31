@@ -1,3 +1,4 @@
+import { caseOrigin, contentElementsOnly, itemId, matchesFilter, parseInstructionFilter, type Scope, type Selection } from "./selection.js";
 import {
   CompareVerdict,
   ContentElementDef,
@@ -156,10 +157,10 @@ function pickSmokeModules(discovery: Discovery): string[] {
   return preferredModules.filter((id) => discovery.modules.some((m) => m.identifier === id));
 }
 
-export function generateTestPlanWithRules(
+function generateBasePlan(
   discovery: Discovery,
   instruction: string,
-  options: { maxCases?: number; wholeTesting?: boolean } = {},
+  options: { maxCases?: number; wholeTesting?: boolean; picked?: { scope: Scope; id: string } } = {},
 ): TestPlan {
   const lower = instruction.toLowerCase();
   const wholeTesting = Boolean(options.wholeTesting) || isWholeTestingInstruction(instruction);
@@ -248,7 +249,8 @@ export function generateTestPlanWithRules(
     }
   }
 
-  selectedCEs = selectedCEs.filter((ce) => !SKIP_CTYPES.has(ce.ctype));
+  if (options.picked) selectedCEs = options.picked.scope === "content_elements" ? discovery.contentElements.filter((c) => c.ctype === options.picked!.id) : [];
+  else selectedCEs = selectedCEs.filter((ce) => !SKIP_CTYPES.has(ce.ctype));
   const skipped: string[] = [];
   // Whole testing shares the cap between categories so plugins, records and modules are not starved by many CEs.
   const moduleCandidates = wholeTesting ? pickSmokeModules(discovery) : [];
@@ -291,7 +293,7 @@ export function generateTestPlanWithRules(
   }
 
   // 2. Plugins
-  if (!recordsOnly) {
+  if (options.picked ? options.picked.scope === "plugins" : !recordsOnly) {
     const matchedPlugins = discovery.plugins.filter((p) => {
       if (wholeTesting) return (p.identifier !== "form_formframework" || lower.includes("form")) && p.identifier !== "news_newsdetail" && p.identifier !== "news_newsselectedlist";
       if (lower.includes("news")) return p.identifier.toLowerCase().includes("news");
@@ -302,13 +304,15 @@ export function generateTestPlanWithRules(
       }
       return lower.includes(p.identifier.toLowerCase());
     });
-    const pluginsToTest = wholeTesting ? matchedPlugins : matchedPlugins.slice(0, 2);
+    const pluginsToTest = options.picked
+      ? discovery.plugins.filter((p) => p.identifier === options.picked!.id)
+      : wholeTesting ? matchedPlugins : matchedPlugins.slice(0, 2);
     const pluginBudget = wholeTesting
       ? Math.max(cases.length, maxCases - reserveModules - Math.min(6, Math.floor(maxCases * 0.2), selectedTables.length))
       : maxCases;
 
     for (const plugin of pluginsToTest) {
-      if (SKIP_PLUGINS.has(plugin.identifier)) {
+      if (!options.picked && SKIP_PLUGINS.has(plugin.identifier)) {
         skipped.push("plugin " + plugin.identifier + " (needs existing records)");
         continue;
       }
@@ -338,6 +342,9 @@ export function generateTestPlanWithRules(
 
   // 3. Record Tables (ONLY when explicitly asked or wholeTesting/--all)
   const hasNewsPlugin = discovery.plugins.some((p) => p.ctype === "news_pi1" || p.identifier === "news_pi1");
+  if (options.picked) {
+    selectedTables.splice(0, selectedTables.length, ...(options.picked.scope === "records" ? discovery.recordTables.filter((t) => t.table === options.picked!.id) : []));
+  }
   for (const tbl of selectedTables) {
     if (wholeTesting && !namedTables.includes(tbl) && isUntestableTable(tbl)) {
       skipped.push("table " + tbl.table + " (internal/queue/configuration table)");
@@ -431,6 +438,68 @@ export function generateTestPlanWithRules(
     rootPageId: discovery.sites[0]?.rootPageId ?? 0,
     testCases: cases,
   };
+}
+
+type PlanOptions2 = { maxCases?: number; wholeTesting?: boolean; selection?: Selection };
+
+/** Plans exactly the items chosen in the dashboard picker. */
+function planItems(
+  discovery: Discovery,
+  instruction: string,
+  entries: { scope: Scope; id: string }[],
+  options: PlanOptions2,
+  wholeTesting = false,
+): TestPlan {
+  const envCap = Number(process.env.QA_MAX_CASES);
+  const limit = options.maxCases ?? (Number.isFinite(envCap) && envCap > 0 ? Math.floor(envCap) : 40);
+  const cases: TestCase[] = [];
+  let template: TestPlan | undefined;
+  const warn = console.warn;
+  try {
+    console.warn = () => undefined;
+    for (const entry of entries) {
+      if (cases.length >= limit) break;
+      const generated = generateBasePlan(discovery, instruction, { maxCases: 1, picked: entry });
+      template ??= generated;
+      const tc = generated.testCases.find((c) =>
+        entry.scope === "records" ? c.targetType === "record" && c.table === entry.id :
+        entry.scope === "plugins" ? c.targetType === "plugin" && (c.listType || discovery.plugins.find((p) => p.ctype === c.ctype && p.identifier === entry.id)?.identifier || c.ctype) === entry.id :
+        c.targetType === "content_element" && c.ctype === entry.id,
+      );
+      if (tc) cases.push({ ...tc, id: "tc-" + String(cases.length + 1).padStart(3, "0"), ...caseOrigin(tc, discovery) });
+    }
+  } finally {
+    console.warn = warn;
+  }
+  if (!cases.length) throw new Error("No available items match: " + instruction);
+  if (entries.length > cases.length) console.warn("[plan] " + (entries.length - cases.length) + " candidate(s) skipped or over the QA_MAX_CASES cap (" + limit + ")");
+  return { ...template!, instruction, wholeTesting, testCases: cases };
+}
+
+export function generateTestPlanWithRules(discovery: Discovery, instruction: string, options: PlanOptions2 = {}): TestPlan {
+  if (options.selection) {
+    const { scope, items } = options.selection;
+    return planItems(discovery, instruction, [...new Set(items)].map((id) => ({ scope, id })), options);
+  }
+  const whole = Boolean(options.wholeTesting) || isWholeTestingInstruction(instruction);
+  const filter = whole ? undefined : parseInstructionFilter(discovery, instruction);
+  if (filter) {
+    const entries: { scope: Scope; id: string }[] = [];
+    for (const scope of filter.scopes) {
+      const list: { extension?: string; source?: string; isCustom?: boolean; ctype?: string; identifier?: string; table?: string; storage?: string }[] =
+        scope === "content_elements" ? contentElementsOnly(discovery) : scope === "plugins" ? discovery.plugins : discovery.recordTables;
+      for (const item of list) {
+        if (!matchesFilter(item, filter)) continue;
+        const id = itemId(scope, item);
+        if (scope === "plugins" && (SKIP_PLUGINS.has(id) || (id === "form_formframework" && !filter.extensions.includes("form")))) continue;
+        if (scope === "records" && (item.storage === "root" || id === "backend_layout" || isUntestableTable(item as RecordTableDef))) continue;
+        entries.push({ scope, id });
+      }
+    }
+    return planItems(discovery, instruction, entries, options);
+  }
+  const plan = generateBasePlan(discovery, instruction, options);
+  return { ...plan, testCases: plan.testCases.map((tc) => ({ ...tc, ...caseOrigin(tc, discovery) })) };
 }
 
 export function classifyCompareWithRules(input: {
